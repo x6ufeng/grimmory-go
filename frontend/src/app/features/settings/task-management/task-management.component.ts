@@ -105,7 +105,8 @@ export class TaskManagementComponent implements OnInit {
       .pipe(finalize(() => this.loading.set(false)))
       .subscribe({
         next: ({available, latest}) => {
-          this.taskInfos = this.sortTasksByDisplayOrder(available);
+          const visible = available.filter(task => task.taskType !== TaskType.UPDATE_BOOK_RECOMMENDATIONS);
+          this.taskInfos = this.sortTasksByDisplayOrder(visible);
           this.taskHistoriesByType.set(new Map<string, TaskHistory>(latest.taskHistories.map(history => [history.type, history])));
         },
         error: (error) => {

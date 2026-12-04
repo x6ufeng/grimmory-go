@@ -37,6 +37,7 @@ export class BookBrowseFilterPageComponent {
     hiddenFacetKeys: computed(() => new Set([
       ...bookBrowseScopeHiddenFacetKeys(this.scope()),
       ...this.hiddenProviderFields(),
+      'match_score',
     ])),
   });
 }

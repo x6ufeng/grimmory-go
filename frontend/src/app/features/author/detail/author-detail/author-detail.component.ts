@@ -5,12 +5,10 @@ import { ProgressSpinner } from '@openng/optimus-ui/progressspinner';
 import { Button } from '@openng/optimus-ui/button';
 import { Tag } from '@openng/optimus-ui/tag';
 import { TranslocoDirective } from '@jsverse/transloco';
-import { Tooltip } from '@openng/optimus-ui/tooltip';
 import { AuthorQueryService } from '../../data/author-query.service';
 import { CoverScalePreferenceService } from '../../../../shared/service/cover-scale-preference.service';
 import { UrlHelperService } from '../../../../shared/service/url-helper.service';
 import { UserService } from '../../../settings/user-management/user.service';
-import { AuthorMatchComponent } from '../author-match/author-match.component';
 import { AuthorEditorComponent } from '../author-editor/author-editor.component';
 import { injectAuthorQuickMatch } from '../../components/author-quick-match';
 import { PageTitleService } from '../../../../shared/service/page-title.service';
@@ -39,8 +37,6 @@ import { BookMenuComponent } from '../../../book/components/book-menu/book-menu.
     Button,
     Tag,
     TranslocoDirective,
-    Tooltip,
-    AuthorMatchComponent,
     AuthorEditorComponent,
     BookCardComponent,
     BookMenuComponent

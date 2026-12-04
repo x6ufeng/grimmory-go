@@ -113,6 +113,7 @@ export class BookBrowsePageComponent {
     hiddenFacetKeys: computed(() => new Set([
       ...bookBrowseScopeHiddenFacetKeys(this.scope()),
       ...this.hiddenProviderFields(),
+      'match_score',
     ])),
     hiddenSortKeys: this.hiddenProviderFields,
     defaultSortTerms: available => this.preferences.defaultSortTerms(available),

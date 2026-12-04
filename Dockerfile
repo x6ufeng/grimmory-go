@@ -14,7 +14,7 @@ RUN pnpm config set store-dir /pnpm/store && \
 COPY frontend/ ./
 RUN pnpm run build:prod
 
-FROM golang:1.23-bookworm AS build
+FROM golang:1.24-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

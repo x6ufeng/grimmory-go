@@ -6,9 +6,7 @@ import {AppSettingsService} from '../../../shared/service/app-settings.service';
 import {SettingsHelperService} from '../../../shared/service/settings-helper.service';
 import {AppSettingKey, AppSettings} from '../../../shared/model/app-settings.model';
 import {ToggleSwitch} from '@openng/optimus-ui/toggleswitch';
-import {MetadataMatchWeightsComponent} from '../global-preferences/metadata-match-weights/metadata-match-weights-component';
 import {MetadataPersistenceSettingsComponent} from './metadata-persistence-settings/metadata-persistence-settings-component';
-import {PublicReviewsSettingsComponent} from './public-reviews-settings/public-reviews-settings-component';
 import {MetadataProviderFieldSelectorComponent} from '../../metadata/component/metadata-provider-field-selector/metadata-provider-field-selector.component';
 import {TranslocoDirective} from '@jsverse/transloco';
 
@@ -18,10 +16,8 @@ import {TranslocoDirective} from '@jsverse/transloco';
   imports: [
     MetadataProviderSettingsComponent,
     ReactiveFormsModule,
-    MetadataMatchWeightsComponent,
     ToggleSwitch,
     MetadataPersistenceSettingsComponent,
-    PublicReviewsSettingsComponent,
     MetadataProviderFieldSelectorComponent,
     TranslocoDirective
   ],

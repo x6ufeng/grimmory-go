@@ -32,14 +32,6 @@
           [auto]="true"
           (uploadHandler)="onUpload($event)" />
 
-        <p-button
-          [pTooltip]="t('searchPhotoTooltip')"
-          tooltipPosition="top"
-          size="small"
-          icon="pi pi-search"
-          [outlined]="true"
-          (onClick)="openPhotoSearch()"
-          severity="info" />
 
         @if (!form.get('photoLocked')?.value) {
           <p-button

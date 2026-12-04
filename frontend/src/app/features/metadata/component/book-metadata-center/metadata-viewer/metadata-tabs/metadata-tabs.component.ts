@@ -15,7 +15,6 @@ import {BookNotesComponent} from '../../../../../book/components/book-notes/book
 import {BookReadingSessionsComponent} from '../../book-reading-sessions/book-reading-sessions.component';
 import {Button} from '@openng/optimus-ui/button';
 import {Tooltip} from '@openng/optimus-ui/tooltip';
-import {AppSettingsService} from '../../../../../../shared/service/app-settings.service';
 import {UrlHelperService} from '../../../../../../shared/service/url-helper.service';
 import {CoverComponent} from '../../../../../../shared/components/cover/cover.component';
 import {BookMetadataManageService} from '../../../../../book/service/book-metadata-manage.service';
@@ -95,7 +94,6 @@ const ROW_SIZE = 24;
 })
 export class MetadataTabsComponent {
   private readonly bookQuery = inject(BookQueryService);
-  private readonly appSettingsService = inject(AppSettingsService);
   protected urlHelper = inject(UrlHelperService);
   private readonly bookNavigation = inject(BookNavigationService);
   private readonly bookMetadataManageService = inject(BookMetadataManageService);
@@ -122,7 +120,9 @@ export class MetadataTabsComponent {
   readonly detachBookFile = output<DetachBookFileEvent>();
 
   private readonly seriesName = computed(() => this.book().metadata?.seriesName);
-  private readonly similarEnabled = computed(() => this.appSettingsService.appSettings()?.similarBookRecommendation ?? false);
+  // Similar books / public reviews backends are not implemented in Grimmory Go yet.
+  private readonly similarEnabled = computed(() => false);
+  private readonly reviewsEnabled = computed(() => false);
 
   readonly supportsDualCovers = computed(() => this.bookMetadataManageService.supportsDualCovers(this.book()));
   readonly fileState = computed(() => {
@@ -146,14 +146,14 @@ export class MetadataTabsComponent {
     metadataTab('files', 'pi pi-folder-open', 'files'),
     metadataTab('notes', 'pi pi-pen-to-square', 'notes'),
     metadataTab('sessions', 'pi pi-clock', 'readingSessions'),
-    metadataTab('reviews', 'pi pi-comments', 'reviews'),
+    ...(this.reviewsEnabled() ? [metadataTab('reviews', 'pi pi-comments', 'reviews')] : []),
   ]);
   readonly activeTab = linkedSignal<MetadataTab[], MetadataTabValue>({
     source: this.availableTabs,
     computation: (availableTabs, previous) =>
       previous && availableTabs.some(tab => tab.value === previous.value)
         ? previous.value
-        : availableTabs[0]?.value ?? 'similar',
+        : availableTabs[0]?.value ?? 'files',
   });
 
   protected readonly seriesQuery = injectInfiniteQuery(() => ({

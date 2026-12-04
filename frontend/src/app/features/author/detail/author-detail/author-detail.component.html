@@ -19,10 +19,6 @@
               <i class="pi pi-pencil"></i>
               {{ t('editTab') }}
             </p-tab>
-            <p-tab value="match">
-              <i class="pi pi-search"></i>
-              {{ t('matchTab') }}
-            </p-tab>
           }
         </p-tablist>
         <p-tabpanels class="tabpanels-responsive virtual-scroller">
@@ -57,17 +53,6 @@
                        class="asin-link">
                       <p-tag value="Audible" severity="warn" />
                     </a>
-                  }
-                  @if (canEditMetadata) {
-                    <p-button
-                      [icon]="authorQuickMatch.isPending() ? 'pi pi-spin pi-spinner' : 'pi pi-bolt'"
-                      [outlined]="true"
-                      severity="warn"
-                      size="small"
-                      [disabled]="authorQuickMatch.isPending()"
-                      (onClick)="quickMatch()"
-                      [pTooltip]="t('quickMatchTooltip')"
-                      tooltipPosition="top" />
                   }
                 </div>
 
@@ -138,12 +123,6 @@
                 [author]="author"
                 [photoTimestamp]="photoTimestamp()"
                 (authorUpdated)="onAuthorUpdated()" />
-            </p-tabpanel>
-            <p-tabpanel value="match">
-              <app-author-match
-                [authorId]="author.id"
-                [authorName]="author.name"
-                (authorMatched)="onAuthorUpdated()" />
             </p-tabpanel>
           }
         </p-tabpanels>
