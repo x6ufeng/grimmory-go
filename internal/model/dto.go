@@ -1,0 +1,537 @@
+// Package model holds JSON request/response types that mirror upstream
+// Grimmory API shapes so the Angular client can talk to this server.
+package model
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// SuccessResponse is the wrapper used by setup, healthcheck, and a
+// number of other endpoints: {status, message, data, timestamp}.
+type SuccessResponse[T any] struct {
+	Status    int    `json:"status"`
+	Message   string `json:"message"`
+	Data      T      `json:"data,omitempty"`
+	Timestamp string `json:"timestamp"`
+}
+
+func OK[T any](message string, data T) SuccessResponse[T] {
+	return SuccessResponse[T]{
+		Status:    200,
+		Message:   message,
+		Data:      data,
+		Timestamp: LocalNow(),
+	}
+}
+
+func OKMsg(message string) SuccessResponse[any] {
+	return SuccessResponse[any]{
+		Status:    200,
+		Message:   message,
+		Timestamp: LocalNow(),
+	}
+}
+
+// ErrorResponse is the upstream error body.
+type ErrorResponse struct {
+	Status    int      `json:"status"`
+	Message   string   `json:"message"`
+	Timestamp string   `json:"timestamp"`
+	Details   []string `json:"details,omitempty"`
+}
+
+func NewError(status int, message string, details ...string) ErrorResponse {
+	e := ErrorResponse{Status: status, Message: message, Timestamp: LocalNow()}
+	if len(details) > 0 {
+		e.Details = details
+	}
+	return e
+}
+
+func LocalNow() string {
+	return time.Now().Format("2006-01-02T15:04:05")
+}
+
+func InstantPtr(t *time.Time) *string {
+	if t == nil || t.IsZero() {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339)
+	return &s
+}
+
+func Instant(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// HealthcheckResponse is wrapped in SuccessResponse by GET /api/v1/healthcheck.
+type HealthcheckResponse struct {
+	Status    string `json:"status"`
+	Message   string `json:"message"`
+	Timestamp string `json:"timestamp"`
+	Version   string `json:"version"`
+}
+
+type VersionInfo struct {
+	Current string `json:"current"`
+	Latest  string `json:"latest"`
+}
+
+type ReleaseNote struct {
+	Version string `json:"version,omitempty"`
+	Notes   string `json:"notes,omitempty"`
+}
+
+type PublicAppSetting struct {
+	OidcEnabled         bool           `json:"oidcEnabled"`
+	RemoteAuthEnabled   bool           `json:"remoteAuthEnabled"`
+	OidcProviderDetails map[string]any `json:"oidcProviderDetails,omitempty"`
+	OidcForceOnlyMode   bool           `json:"oidcForceOnlyMode"`
+}
+
+type AccessTokenDto struct {
+	AccessToken       string `json:"accessToken"`
+	RefreshToken      string `json:"refreshToken,omitempty"`
+	Expires           int64  `json:"expires"`
+	IsDefaultPassword *bool  `json:"isDefaultPassword,omitempty"`
+}
+
+type UserLoginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type RefreshTokenRequest struct {
+	RefreshToken string `json:"refreshToken"`
+}
+
+type LogoutRequest struct {
+	RefreshToken string `json:"refreshToken"`
+}
+
+type LogoutResponse struct {
+	LogoutURL *string `json:"logoutUrl"`
+}
+
+type InitialUserRequest struct {
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	Name     string `json:"name"`
+	Password string `json:"password"`
+}
+
+type UserCreateRequest struct {
+	Username    string          `json:"username"`
+	Password    string          `json:"password"`
+	Name        string          `json:"name"`
+	Email       string          `json:"email"`
+	Libraries   []int64         `json:"selectedLibraries"`
+	Permissions map[string]bool `json:"-"`
+	// Flattened permission flags from upstream UserCreateRequest:
+	PermissionUpload                        bool `json:"permissionUpload"`
+	PermissionDownload                      bool `json:"permissionDownload"`
+	PermissionEditMetadata                  bool `json:"permissionEditMetadata"`
+	PermissionManageLibrary                 bool `json:"permissionManageLibrary"`
+	PermissionEmailBook                     bool `json:"permissionEmailBook"`
+	PermissionDeleteBook                    bool `json:"permissionDeleteBook"`
+	PermissionAccessOpds                    bool `json:"permissionAccessOpds"`
+	PermissionSyncKoreader                  bool `json:"permissionSyncKoreader"`
+	PermissionSyncKobo                      bool `json:"permissionSyncKobo"`
+	PermissionAdmin                         bool `json:"permissionAdmin"`
+	PermissionManageMetadataConfig          bool `json:"permissionManageMetadataConfig"`
+	PermissionAccessBookdrop                bool `json:"permissionAccessBookdrop"`
+	PermissionAccessLibraryStats            bool `json:"permissionAccessLibraryStats"`
+	PermissionAccessUserStats               bool `json:"permissionAccessUserStats"`
+	PermissionAccessTaskManager             bool `json:"permissionAccessTaskManager"`
+	PermissionManageGlobalPreferences       bool `json:"permissionManageGlobalPreferences"`
+	PermissionManageIcons                   bool `json:"permissionManageIcons"`
+	PermissionManageFonts                   bool `json:"permissionManageFonts"`
+	PermissionBulkAutoFetchMetadata         bool `json:"permissionBulkAutoFetchMetadata"`
+	PermissionBulkCustomFetchMetadata       bool `json:"permissionBulkCustomFetchMetadata"`
+	PermissionBulkEditMetadata              bool `json:"permissionBulkEditMetadata"`
+	PermissionBulkRegenerateCover           bool `json:"permissionBulkRegenerateCover"`
+	PermissionMoveOrganizeFiles             bool `json:"permissionMoveOrganizeFiles"`
+	PermissionBulkLockUnlockMetadata        bool `json:"permissionBulkLockUnlockMetadata"`
+	PermissionBulkResetBookloreReadProgress bool `json:"permissionBulkResetBookloreReadProgress"`
+	PermissionBulkResetKoReaderReadProgress bool `json:"permissionBulkResetKoReaderReadProgress"`
+	PermissionBulkResetBookReadStatus       bool `json:"permissionBulkResetBookReadStatus"`
+}
+
+type Permissions struct {
+	Admin                            bool `json:"admin"`
+	CanUpload                        bool `json:"canUpload"`
+	CanDownload                      bool `json:"canDownload"`
+	CanEmailBook                     bool `json:"canEmailBook"`
+	CanDeleteBook                    bool `json:"canDeleteBook"`
+	CanEditMetadata                  bool `json:"canEditMetadata"`
+	CanManageLibrary                 bool `json:"canManageLibrary"`
+	CanManageMetadataConfig          bool `json:"canManageMetadataConfig"`
+	CanSyncKoReader                  bool `json:"canSyncKoReader"`
+	CanSyncKobo                      bool `json:"canSyncKobo"`
+	CanAccessOpds                    bool `json:"canAccessOpds"`
+	CanAccessBookdrop                bool `json:"canAccessBookdrop"`
+	CanAccessLibraryStats            bool `json:"canAccessLibraryStats"`
+	CanAccessUserStats               bool `json:"canAccessUserStats"`
+	CanAccessTaskManager             bool `json:"canAccessTaskManager"`
+	CanManageGlobalPreferences       bool `json:"canManageGlobalPreferences"`
+	CanManageIcons                   bool `json:"canManageIcons"`
+	CanManageFonts                   bool `json:"canManageFonts"`
+	DemoUser                         bool `json:"demoUser"`
+	CanBulkAutoFetchMetadata         bool `json:"canBulkAutoFetchMetadata"`
+	CanBulkCustomFetchMetadata       bool `json:"canBulkCustomFetchMetadata"`
+	CanBulkEditMetadata              bool `json:"canBulkEditMetadata"`
+	CanBulkRegenerateCover           bool `json:"canBulkRegenerateCover"`
+	CanMoveOrganizeFiles             bool `json:"canMoveOrganizeFiles"`
+	CanBulkLockUnlockMetadata        bool `json:"canBulkLockUnlockMetadata"`
+	CanBulkResetGrimmoryReadProgress bool `json:"canBulkResetGrimmoryReadProgress"`
+	CanBulkResetBookloreReadProgress bool `json:"canBulkResetBookloreReadProgress"`
+	CanBulkResetKoReaderReadProgress bool `json:"canBulkResetKoReaderReadProgress"`
+	CanBulkResetBookReadStatus       bool `json:"canBulkResetBookReadStatus"`
+}
+
+func AdminPermissions() Permissions {
+	p := Permissions{
+		Admin: true, CanUpload: true, CanDownload: true, CanEmailBook: true,
+		CanDeleteBook: true, CanEditMetadata: true, CanManageLibrary: true,
+		CanManageMetadataConfig: true, CanSyncKoReader: true, CanSyncKobo: true,
+		CanAccessOpds: true, CanAccessBookdrop: true, CanAccessLibraryStats: true,
+		CanAccessUserStats: true, CanAccessTaskManager: true,
+		CanManageGlobalPreferences: true, CanManageIcons: true, CanManageFonts: true,
+		CanBulkAutoFetchMetadata: true, CanBulkCustomFetchMetadata: true,
+		CanBulkEditMetadata: true, CanBulkRegenerateCover: true,
+		CanMoveOrganizeFiles: true, CanBulkLockUnlockMetadata: true,
+		CanBulkResetGrimmoryReadProgress: true, CanBulkResetBookloreReadProgress: true,
+		CanBulkResetKoReaderReadProgress: true, CanBulkResetBookReadStatus: true,
+	}
+	return p
+}
+
+type User struct {
+	ID                 int64          `json:"id"`
+	Username           string         `json:"username"`
+	IsDefaultPassword  bool           `json:"isDefaultPassword"`
+	Name               string         `json:"name"`
+	Email              string         `json:"email"`
+	Locale             string         `json:"locale"`
+	Theme              string         `json:"theme"`
+	ThemeAccent        *string        `json:"themeAccent"`
+	ThemeSyncEnabled   bool           `json:"themeSyncEnabled"`
+	UIFont             string         `json:"uiFont"`
+	ProvisioningMethod string         `json:"provisioningMethod"`
+	AssignedLibraries  []Library      `json:"assignedLibraries"`
+	Permissions        Permissions    `json:"permissions"`
+	UserSettings       map[string]any `json:"userSettings"`
+}
+
+type LibraryPath struct {
+	ID        int64  `json:"id"`
+	LibraryID int64  `json:"libraryId"`
+	Path      string `json:"path"`
+}
+
+type Library struct {
+	ID                int64         `json:"id"`
+	Name              string        `json:"name"`
+	Sort              any           `json:"sort,omitempty"`
+	Icon              string        `json:"icon,omitempty"`
+	IconType          string        `json:"iconType,omitempty"`
+	FileNamingPattern string        `json:"fileNamingPattern,omitempty"`
+	Watch             bool          `json:"watch"`
+	Paths             []LibraryPath `json:"paths"`
+	FormatPriority    []string      `json:"formatPriority,omitempty"`
+	AllowedFormats    []string      `json:"allowedFormats,omitempty"`
+	OrganizationMode  string        `json:"organizationMode,omitempty"`
+	MetadataSource    string        `json:"metadataSource,omitempty"`
+}
+
+type CreateLibraryRequest struct {
+	Name             string        `json:"name"`
+	Icon             string        `json:"icon"`
+	IconType         string        `json:"iconType"`
+	Paths            []LibraryPath `json:"paths"`
+	Watch            bool          `json:"watch"`
+	FormatPriority   []string      `json:"formatPriority"`
+	AllowedFormats   []string      `json:"allowedFormats"`
+	MetadataSource   string        `json:"metadataSource"`
+	OrganizationMode string        `json:"organizationMode"`
+}
+
+type BookFile struct {
+	ID          int64   `json:"id"`
+	BookID      int64   `json:"bookId"`
+	FileName    string  `json:"fileName"`
+	FilePath    string  `json:"filePath,omitempty"`
+	FileSubPath string  `json:"fileSubPath,omitempty"`
+	IsBook      bool    `json:"book"`
+	FolderBased bool    `json:"folderBased"`
+	BookType    string  `json:"bookType,omitempty"`
+	ArchiveType string  `json:"archiveType,omitempty"`
+	FileSizeKb  *int64  `json:"fileSizeKb,omitempty"`
+	Extension   string  `json:"extension,omitempty"`
+	Description string  `json:"description,omitempty"`
+	AddedOn     *string `json:"addedOn,omitempty"`
+}
+
+// Book is the list/detail payload expected by the Angular client.
+type Book struct {
+	ID                 int64         `json:"id"`
+	LibraryID          int64         `json:"libraryId"`
+	LibraryName        string        `json:"libraryName,omitempty"`
+	PrimaryFile        *BookFile     `json:"primaryFile,omitempty"`
+	Title              string        `json:"title"`
+	LastReadTime       *string       `json:"lastReadTime,omitempty"`
+	AddedOn            *string       `json:"addedOn,omitempty"`
+	Metadata           *BookMetadata `json:"metadata,omitempty"`
+	MetadataMatchScore *float64      `json:"metadataMatchScore,omitempty"`
+	PdfProgress        any           `json:"pdfProgress,omitempty"`
+	EpubProgress       any           `json:"epubProgress,omitempty"`
+	CbxProgress        any           `json:"cbxProgress,omitempty"`
+	AudiobookProgress  any           `json:"audiobookProgress,omitempty"`
+	KoreaderProgress   any           `json:"koreaderProgress,omitempty"`
+	KoboProgress       any           `json:"koboProgress,omitempty"`
+	PersonalRating     *int          `json:"personalRating,omitempty"`
+	Shelves            []Shelf       `json:"shelves,omitempty"`
+	ReadStatus         *string       `json:"readStatus,omitempty"`
+	DateFinished       *string       `json:"dateFinished,omitempty"`
+	LibraryPath        *LibraryPath  `json:"libraryPath,omitempty"`
+	AlternativeFormats []BookFile    `json:"alternativeFormats,omitempty"`
+	SupplementaryFiles []BookFile    `json:"supplementaryFiles,omitempty"`
+	IsPhysical         *bool         `json:"physical,omitempty"`
+	SeriesBookIds      []int64       `json:"seriesBookIds,omitempty"`
+}
+
+type BookMetadata struct {
+	BookID           int64    `json:"bookId"`
+	Title            string   `json:"title,omitempty"`
+	Subtitle         string   `json:"subtitle,omitempty"`
+	Publisher        string   `json:"publisher,omitempty"`
+	PublishedDate    *string  `json:"publishedDate,omitempty"`
+	Description      string   `json:"description,omitempty"`
+	SeriesName       string   `json:"seriesName,omitempty"`
+	SeriesNumber     *float64 `json:"seriesNumber,omitempty"`
+	SeriesTotal      *int     `json:"seriesTotal,omitempty"`
+	Isbn13           string   `json:"isbn13,omitempty"`
+	Isbn10           string   `json:"isbn10,omitempty"`
+	PageCount        *int     `json:"pageCount,omitempty"`
+	Language         string   `json:"language,omitempty"`
+	Narrator         string   `json:"narrator,omitempty"`
+	Abridged         *bool    `json:"abridged,omitempty"`
+	OpenlibraryID    string   `json:"openlibraryId,omitempty"`
+	Asin             string   `json:"asin,omitempty"`
+	AmazonRating     *float64 `json:"amazonRating,omitempty"`
+	GoodreadsID      string   `json:"goodreadsId,omitempty"`
+	GoodreadsRating  *float64 `json:"goodreadsRating,omitempty"`
+	GoodreadsReviews *int     `json:"goodreadsReviewCount,omitempty"`
+	GoogleID         string   `json:"googleId,omitempty"`
+	HardcoverID      string   `json:"hardcoverId,omitempty"`
+	DoubanID         string   `json:"doubanId,omitempty"`
+	ExternalURL      string   `json:"externalUrl,omitempty"`
+	CoverUpdatedOn   *string  `json:"coverUpdatedOn,omitempty"`
+	Authors          []string `json:"authors,omitempty"`
+	Categories       []string `json:"categories,omitempty"`
+	Moods            []string `json:"moods,omitempty"`
+	Tags             []string `json:"tags,omitempty"`
+	Provider         string   `json:"provider,omitempty"`
+	ThumbnailURL     string   `json:"thumbnailUrl,omitempty"`
+	Rating           *float64 `json:"rating,omitempty"`
+	TitleLocked      *bool    `json:"titleLocked,omitempty"`
+	AuthorsLocked    *bool    `json:"authorsLocked,omitempty"`
+	CategoriesLocked *bool    `json:"categoriesLocked,omitempty"`
+	TagsLocked       *bool    `json:"tagsLocked,omitempty"`
+	CoverLocked      *bool    `json:"coverLocked,omitempty"`
+}
+
+type Shelf struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Icon     string `json:"icon,omitempty"`
+	IconType string `json:"iconType,omitempty"`
+	UserID   int64  `json:"userId,omitempty"`
+	Sort     any    `json:"sort,omitempty"`
+}
+
+// FilterJSON stores a magic-shelf GroupRule tree. The Angular client sends and
+// expects a JSON string (not a nested object).
+type FilterJSON string
+
+func (f *FilterJSON) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || string(b) == "null" {
+		*f = ""
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*f = FilterJSON(s)
+		return nil
+	}
+	*f = FilterJSON(b)
+	return nil
+}
+
+func (f FilterJSON) MarshalJSON() ([]byte, error) {
+	return json.Marshal(string(f))
+}
+
+type MagicShelf struct {
+	ID         int64      `json:"id"`
+	Name       string     `json:"name"`
+	Icon       string     `json:"icon,omitempty"`
+	IconType   string     `json:"iconType,omitempty"`
+	FilterJson FilterJSON `json:"filterJson"`
+}
+
+type ReadProgressRequest struct {
+	BookID            int64          `json:"bookId"`
+	FileProgress      map[string]any `json:"fileProgress"`
+	EpubProgress      map[string]any `json:"epubProgress"`
+	PdfProgress       map[string]any `json:"pdfProgress"`
+	CbxProgress       map[string]any `json:"cbxProgress"`
+	AudiobookProgress map[string]any `json:"audiobookProgress"`
+	DateFinished      *string        `json:"dateFinished"`
+}
+
+type Author struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	SortName    string `json:"sortName,omitempty"`
+	Description string `json:"description,omitempty"`
+	BookCount   int    `json:"bookCount,omitempty"`
+}
+
+type BookdropFile struct {
+	ID               int64  `json:"id"`
+	FileName         string `json:"fileName"`
+	FilePath         string `json:"filePath"`
+	FileSize         *int64 `json:"fileSize,omitempty"`
+	Extension        string `json:"extension,omitempty"`
+	Status           string `json:"status"`
+	OriginalMetadata any    `json:"originalMetadata,omitempty"`
+	FetchedMetadata  any    `json:"fetchedMetadata,omitempty"`
+	CreatedAt        string `json:"createdAt,omitempty"`
+}
+
+type Annotation struct {
+	ID           int64  `json:"id"`
+	UserID       int64  `json:"userId,omitempty"`
+	BookID       int64  `json:"bookId"`
+	CFI          string `json:"cfi"`
+	Text         string `json:"text"`
+	Color        string `json:"color,omitempty"`
+	Style        string `json:"style,omitempty"`
+	Note         string `json:"note,omitempty"`
+	ChapterTitle string `json:"chapterTitle,omitempty"`
+	Version      int64  `json:"version"`
+	CreatedAt    string `json:"createdAt,omitempty"`
+	UpdatedAt    string `json:"updatedAt,omitempty"`
+}
+
+type BookMark struct {
+	ID        int64  `json:"id"`
+	BookID    int64  `json:"bookId"`
+	Title     string `json:"title,omitempty"`
+	CFI       string `json:"cfi,omitempty"`
+	Page      *int   `json:"page,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+}
+
+type BookNote struct {
+	ID        int64  `json:"id"`
+	BookID    int64  `json:"bookId"`
+	Title     string `json:"title,omitempty"`
+	Body      string `json:"body,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+type TaskInfo struct {
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+	Status    string `json:"status"`
+	Message   string `json:"message,omitempty"`
+	Progress  *int   `json:"progress,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
+type OpdsUser struct {
+	ID        int64  `json:"id"`
+	Username  string `json:"username"`
+	SortOrder string `json:"sortOrder,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+}
+
+type EmailProvider struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Username    string `json:"username,omitempty"`
+	FromAddress string `json:"fromAddress,omitempty"`
+	AuthType    string `json:"authType,omitempty"`
+	StartTLS    bool   `json:"starttls"`
+	Shared      bool   `json:"shared"`
+	IsDefault   bool   `json:"default"`
+}
+
+type EmailRecipient struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Email     string `json:"email"`
+	IsDefault bool   `json:"default"`
+}
+
+type KoreaderUserDTO struct {
+	ID          int64  `json:"id"`
+	Username    string `json:"username"`
+	SyncEnabled bool   `json:"syncEnabled"`
+}
+
+type KoboSyncSettings struct {
+	Token       string `json:"token,omitempty"`
+	SyncEnabled bool   `json:"syncEnabled"`
+	ShelfID     *int64 `json:"shelfId,omitempty"`
+}
+
+// Page is a Spring Data compatible page wrapper used by /api/v1/books/page.
+type Page[T any] struct {
+	Content          []T  `json:"content"`
+	TotalElements    int  `json:"totalElements"`
+	TotalPages       int  `json:"totalPages"`
+	Size             int  `json:"size"`
+	Number           int  `json:"number"`
+	NumberOfElements int  `json:"numberOfElements"`
+	First            bool `json:"first"`
+	Last             bool `json:"last"`
+	Empty            bool `json:"empty"`
+}
+
+func NewPage[T any](items []T, total, page, size int) Page[T] {
+	if size <= 0 {
+		size = 50
+	}
+	if page < 0 {
+		page = 0
+	}
+	pages := 0
+	if size > 0 {
+		pages = (total + size - 1) / size
+	}
+	return Page[T]{
+		Content:          items,
+		TotalElements:    total,
+		TotalPages:       pages,
+		Size:             size,
+		Number:           page,
+		NumberOfElements: len(items),
+		First:            page == 0,
+		Last:             page+1 >= pages || pages == 0,
+		Empty:            len(items) == 0,
+	}
+}
