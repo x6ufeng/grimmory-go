@@ -1,0 +1,572 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/x6ufeng/grimmory-go/internal/model"
+)
+
+func (s *Store) ListShelves(ctx context.Context, userID int64) ([]model.Shelf, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, icon, icon_type, user_id FROM shelf WHERE user_id=? ORDER BY name`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Shelf
+	for rows.Next() {
+		var sh model.Shelf
+		var icon, iconType sql.NullString
+		if err := rows.Scan(&sh.ID, &sh.Name, &icon, &iconType, &sh.UserID); err != nil {
+			return nil, err
+		}
+		sh.Icon, sh.IconType = icon.String, iconType.String
+		out = append(out, sh)
+	}
+	if out == nil {
+		out = []model.Shelf{}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetShelf(ctx context.Context, id, userID int64) (*model.Shelf, error) {
+	var sh model.Shelf
+	var icon, iconType sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT id, name, icon, icon_type, user_id FROM shelf WHERE id=? AND user_id=?`, id, userID).
+		Scan(&sh.ID, &sh.Name, &icon, &iconType, &sh.UserID)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	sh.Icon, sh.IconType = icon.String, iconType.String
+	return &sh, nil
+}
+
+func (s *Store) CreateShelf(ctx context.Context, userID int64, name, icon, iconType string) (*model.Shelf, error) {
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO shelf (user_id, name, icon, icon_type) VALUES (?, ?, ?, ?)`, userID, name, emptyNil(icon), emptyNil(iconType))
+	if err != nil {
+		if isDup(err) {
+			return nil, ErrConflict
+		}
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return s.GetShelf(ctx, id, userID)
+}
+
+func (s *Store) UpdateShelf(ctx context.Context, id, userID int64, name, icon, iconType string) (*model.Shelf, error) {
+	_, err := s.DB.ExecContext(ctx, `UPDATE shelf SET name=?, icon=?, icon_type=? WHERE id=? AND user_id=?`, name, emptyNil(icon), emptyNil(iconType), id, userID)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetShelf(ctx, id, userID)
+}
+
+func (s *Store) DeleteShelf(ctx context.Context, id, userID int64) error {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM shelf WHERE id=? AND user_id=?`, id, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) AssignShelves(ctx context.Context, bookIDs, shelfIDs []int64, replace bool) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if replace {
+		in, args := inClause(bookIDs)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM book_shelf_mapping WHERE book_id IN (`+in+`)`, args...); err != nil {
+			return err
+		}
+	}
+	for _, bid := range bookIDs {
+		for _, sid := range shelfIDs {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO book_shelf_mapping (book_id, shelf_id) VALUES (?, ?)`, bid, sid); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListMagicShelves(ctx context.Context, userID int64) ([]model.MagicShelf, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, icon, icon_type, filter_json FROM magic_shelf WHERE user_id=?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.MagicShelf
+	for rows.Next() {
+		var m model.MagicShelf
+		var icon, iconType, raw sql.NullString
+		if err := rows.Scan(&m.ID, &m.Name, &icon, &iconType, &raw); err != nil {
+			return nil, err
+		}
+		m.Icon, m.IconType = icon.String, iconType.String
+		if raw.Valid {
+			m.FilterJson = model.FilterJSON(raw.String)
+		}
+		out = append(out, m)
+	}
+	if out == nil {
+		out = []model.MagicShelf{}
+	}
+	return out, nil
+}
+
+func (s *Store) GetMagicShelf(ctx context.Context, id, userID int64) (*model.MagicShelf, error) {
+	var m model.MagicShelf
+	var icon, iconType, raw sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT id, name, icon, icon_type, filter_json FROM magic_shelf WHERE id=? AND user_id=?`, id, userID).
+		Scan(&m.ID, &m.Name, &icon, &iconType, &raw)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	m.Icon, m.IconType = icon.String, iconType.String
+	if raw.Valid {
+		m.FilterJson = model.FilterJSON(raw.String)
+	}
+	return &m, nil
+}
+
+func (s *Store) SaveMagicShelf(ctx context.Context, userID int64, id *int64, name, icon, iconType string, filter any) (*model.MagicShelf, error) {
+	raw := filterToRaw(filter)
+	if id == nil {
+		res, err := s.DB.ExecContext(ctx, `INSERT INTO magic_shelf (user_id, name, icon, icon_type, filter_json) VALUES (?, ?, ?, ?, ?)`,
+			userID, name, emptyNil(icon), emptyNil(iconType), raw)
+		if err != nil {
+			return nil, err
+		}
+		newID, _ := res.LastInsertId()
+		return s.GetMagicShelf(ctx, newID, userID)
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE magic_shelf SET name=?, icon=?, icon_type=?, filter_json=? WHERE id=? AND user_id=?`,
+		name, emptyNil(icon), emptyNil(iconType), raw, *id, userID)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetMagicShelf(ctx, *id, userID)
+}
+
+func (s *Store) DeleteMagicShelf(ctx context.Context, id, userID int64) error {
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM magic_shelf WHERE id=? AND user_id=?`, id, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpsertProgress(ctx context.Context, userID int64, req model.ReadProgressRequest) error {
+	var pdf, epub, cbx, audio any
+	if req.PdfProgress != nil {
+		pdf, _ = json.Marshal(req.PdfProgress)
+	}
+	if req.EpubProgress != nil {
+		epub, _ = json.Marshal(req.EpubProgress)
+	}
+	if req.CbxProgress != nil {
+		cbx, _ = json.Marshal(req.CbxProgress)
+	}
+	if req.AudiobookProgress != nil {
+		audio, _ = json.Marshal(req.AudiobookProgress)
+	}
+	if req.FileProgress != nil {
+		// Prefer fileProgress, copy into the matching column if a type is hinted.
+		raw, _ := json.Marshal(req.FileProgress)
+		if typ, _ := req.FileProgress["bookType"].(string); typ != "" {
+			switch strings.ToUpper(typ) {
+			case "PDF":
+				pdf = raw
+			case "EPUB":
+				epub = raw
+			case "CBX", "CBZ", "CBR":
+				cbx = raw
+			case "AUDIOBOOK":
+				audio = raw
+			}
+		} else if epub == nil && pdf == nil && cbx == nil && audio == nil {
+			epub = raw
+		}
+	}
+	var finished any
+	if req.DateFinished != nil && *req.DateFinished != "" {
+		finished = *req.DateFinished
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO user_book_progress (user_id, book_id, last_read_time, date_finished, pdf_progress_json, epub_progress_json, cbx_progress_json, audiobook_progress_json)
+		VALUES (?, ?, datetime('now'), ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, book_id) DO UPDATE SET
+			last_read_time=datetime('now'),
+			date_finished=COALESCE(excluded.date_finished, user_book_progress.date_finished),
+			pdf_progress_json=COALESCE(excluded.pdf_progress_json, user_book_progress.pdf_progress_json),
+			epub_progress_json=COALESCE(excluded.epub_progress_json, user_book_progress.epub_progress_json),
+			cbx_progress_json=COALESCE(excluded.cbx_progress_json, user_book_progress.cbx_progress_json),
+			audiobook_progress_json=COALESCE(excluded.audiobook_progress_json, user_book_progress.audiobook_progress_json)`,
+		userID, req.BookID, finished, jsonOrNil(pdf), jsonOrNil(epub), jsonOrNil(cbx), jsonOrNil(audio))
+	return err
+}
+
+func (s *Store) SetReadStatus(ctx context.Context, userID int64, bookIDs []int64, status string) error {
+	for _, id := range bookIDs {
+		var finished any
+		if strings.EqualFold(status, "FINISHED") || strings.EqualFold(status, "READ") {
+			finished = time.Now().UTC().Format(time.RFC3339)
+		}
+		if _, err := s.DB.ExecContext(ctx, `INSERT INTO user_book_progress (user_id, book_id, read_status, date_finished)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(user_id, book_id) DO UPDATE SET
+				read_status=excluded.read_status,
+				date_finished=COALESCE(excluded.date_finished, user_book_progress.date_finished)`,
+			userID, id, status, finished); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) SetPersonalRating(ctx context.Context, userID, bookID int64, rating int) error {
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO user_book_progress (user_id, book_id, personal_rating)
+		VALUES (?, ?, ?) ON CONFLICT(user_id, book_id) DO UPDATE SET personal_rating=excluded.personal_rating`, userID, bookID, rating)
+	return err
+}
+
+func (s *Store) ResetProgress(ctx context.Context, userID int64, bookIDs []int64) error {
+	if len(bookIDs) == 0 {
+		return nil
+	}
+	in, args := inClause(bookIDs)
+	args = append([]any{userID}, args...)
+	_, err := s.DB.ExecContext(ctx, `UPDATE user_book_progress SET last_read_time=NULL, date_finished=NULL, read_status=NULL,
+		pdf_progress_json=NULL, epub_progress_json=NULL, cbx_progress_json=NULL, audiobook_progress_json=NULL,
+		koreader_progress_json=NULL, kobo_progress_json=NULL, progress_percent=NULL
+		WHERE user_id=? AND book_id IN (`+in+`)`, args...)
+	return err
+}
+
+func jsonOrNil(v any) any {
+	switch t := v.(type) {
+	case nil:
+		return nil
+	case []byte:
+		if len(t) == 0 {
+			return nil
+		}
+		return string(t)
+	case string:
+		if t == "" {
+			return nil
+		}
+		return t
+	default:
+		return v
+	}
+}
+
+// Settings
+func (s *Store) GetAppSetting(ctx context.Context, name string) (string, bool, error) {
+	var v sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT val FROM app_settings WHERE name=?`, name).Scan(&v)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return v.String, true, nil
+}
+
+func (s *Store) ListAppSettings(ctx context.Context) (map[string]any, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT name, val FROM app_settings`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]any{}
+	for rows.Next() {
+		var k string
+		var v sql.NullString
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		if !v.Valid || v.String == "" {
+			out[k] = nil
+			continue
+		}
+		var parsed any
+		if json.Unmarshal([]byte(v.String), &parsed) == nil {
+			out[k] = parsed
+		} else {
+			out[k] = v.String
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) PutAppSetting(ctx context.Context, name string, value any) error {
+	var raw string
+	switch t := value.(type) {
+	case string:
+		raw = t
+	default:
+		b, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		raw = string(b)
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO app_settings (name, val) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET val=excluded.val`, name, raw)
+	return err
+}
+
+func (s *Store) PutAppSettings(ctx context.Context, settings map[string]any) error {
+	for k, v := range settings {
+		if err := s.PutAppSetting(ctx, k, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Bookdrop
+func (s *Store) UpsertBookdrop(ctx context.Context, path, name, ext string, size int64, original any) (int64, error) {
+	raw, _ := json.Marshal(original)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO bookdrop_file (file_name, file_path, file_size, extension, status, original_metadata)
+		VALUES (?, ?, ?, ?, 'PENDING_REVIEW', ?)
+		ON CONFLICT(file_path) DO UPDATE SET file_size=excluded.file_size, updated_at=datetime('now')`, name, path, size, ext, string(raw))
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	if id == 0 {
+		_ = s.DB.QueryRowContext(ctx, `SELECT id FROM bookdrop_file WHERE file_path=?`, path).Scan(&id)
+	}
+	return id, nil
+}
+
+func (s *Store) ListBookdrop(ctx context.Context, status string) ([]model.BookdropFile, error) {
+	q := `SELECT id, file_name, file_path, file_size, extension, status, original_metadata, fetched_metadata, created_at FROM bookdrop_file`
+	args := []any{}
+	if status != "" {
+		q += ` WHERE status=?`
+		args = append(args, status)
+	}
+	q += ` ORDER BY created_at DESC`
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.BookdropFile
+	for rows.Next() {
+		var f model.BookdropFile
+		var size sql.NullInt64
+		var ext, orig, fetched sql.NullString
+		var created sql.NullString
+		if err := rows.Scan(&f.ID, &f.FileName, &f.FilePath, &size, &ext, &f.Status, &orig, &fetched, &created); err != nil {
+			return nil, err
+		}
+		if size.Valid {
+			f.FileSize = &size.Int64
+		}
+		f.Extension = ext.String
+		f.OriginalMetadata = asJSON(orig)
+		f.FetchedMetadata = asJSON(fetched)
+		if created.Valid {
+			if created.Valid {
+				f.CreatedAt = formatTime(created.String)
+			}
+		}
+		out = append(out, f)
+	}
+	if out == nil {
+		out = []model.BookdropFile{}
+	}
+	return out, nil
+}
+
+func (s *Store) GetBookdrop(ctx context.Context, id int64) (*model.BookdropFile, error) {
+	items, err := s.ListBookdrop(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].ID == id {
+			return &items[i], nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (s *Store) SetBookdropStatus(ctx context.Context, id int64, status string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE bookdrop_file SET status=?, updated_at=datetime('now') WHERE id=?`, status, id)
+	return err
+}
+
+func (s *Store) DeleteBookdrop(ctx context.Context, id int64) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM bookdrop_file WHERE id=?`, id)
+	return err
+}
+
+// Annotations
+func (s *Store) ListAnnotations(ctx context.Context, userID, bookID int64) ([]model.Annotation, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, user_id, book_id, cfi, text, color, style, note, chapter_title, version, created_at, updated_at
+		FROM annotations WHERE user_id=? AND book_id=? ORDER BY id`, userID, bookID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Annotation
+	for rows.Next() {
+		var a model.Annotation
+		var color, style, note, chap sql.NullString
+		var c, u string
+		if err := rows.Scan(&a.ID, &a.UserID, &a.BookID, &a.CFI, &a.Text, &color, &style, &note, &chap, &a.Version, &c, &u); err != nil {
+			return nil, err
+		}
+		a.Color, a.Style, a.Note, a.ChapterTitle = color.String, style.String, note.String, chap.String
+		a.CreatedAt, a.UpdatedAt = formatTime(c), formatTime(u)
+		out = append(out, a)
+	}
+	if out == nil {
+		out = []model.Annotation{}
+	}
+	return out, nil
+}
+
+func (s *Store) CreateAnnotation(ctx context.Context, userID int64, a model.Annotation) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO annotations (user_id, book_id, cfi, text, color, style, note, chapter_title, version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`, userID, a.BookID, a.CFI, a.Text, emptyNil(a.Color), emptyNil(a.Style), emptyNil(a.Note), emptyNil(a.ChapterTitle))
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) UpdateAnnotation(ctx context.Context, userID, id int64, a model.Annotation) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE annotations SET cfi=COALESCE(NULLIF(?,''), cfi), text=COALESCE(NULLIF(?,''), text),
+		color=?, style=?, note=?, chapter_title=?, version=version+1 WHERE id=? AND user_id=?`,
+		a.CFI, a.Text, emptyNil(a.Color), emptyNil(a.Style), emptyNil(a.Note), emptyNil(a.ChapterTitle), id, userID)
+	return err
+}
+
+func (s *Store) DeleteAnnotation(ctx context.Context, userID, id int64) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM annotations WHERE id=? AND user_id=?`, id, userID)
+	return err
+}
+
+func (s *Store) CreateTask(ctx context.Context, typ string) (string, error) {
+	id := newID()
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO tasks (id, type, status, progress) VALUES (?, ?, 'IN_PROGRESS', 0)`, id, typ)
+	return id, err
+}
+
+func (s *Store) UpdateTask(ctx context.Context, id, status, message string, progress *int) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE tasks SET status=?, message=?, progress=?, completed_at=CASE WHEN ? IN ('COMPLETED','FAILED') THEN datetime('now') ELSE completed_at END WHERE id=?`,
+		status, message, progress, status, id)
+	return err
+}
+
+func (s *Store) ListTasks(ctx context.Context) ([]model.TaskInfo, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, type, status, message, progress, created_at, updated_at FROM tasks ORDER BY created_at DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.TaskInfo
+	for rows.Next() {
+		var t model.TaskInfo
+		var msg sql.NullString
+		var prog sql.NullInt64
+		var c, u string
+		if err := rows.Scan(&t.ID, &t.Type, &t.Status, &msg, &prog, &c, &u); err != nil {
+			return nil, err
+		}
+		t.Message = msg.String
+		if prog.Valid {
+			v := int(prog.Int64)
+			t.Progress = &v
+		}
+		t.CreatedAt, t.UpdatedAt = formatTime(c), formatTime(u)
+		out = append(out, t)
+	}
+	if out == nil {
+		out = []model.TaskInfo{}
+	}
+	return out, nil
+}
+
+func (s *Store) GetOrCreateKoboToken(ctx context.Context, userID int64) (model.KoboSyncSettings, error) {
+	var st model.KoboSyncSettings
+	var shelf sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `SELECT token, sync_enabled, shelf_id FROM kobo_user_settings WHERE user_id=?`, userID).
+		Scan(&st.Token, &st.SyncEnabled, &shelf)
+	if err == sql.ErrNoRows {
+		tok := newID()
+		_, err = s.DB.ExecContext(ctx, `INSERT INTO kobo_user_settings (user_id, token, sync_enabled) VALUES (?, ?, 1)`, userID, tok)
+		st.Token = tok
+		st.SyncEnabled = true
+		return st, err
+	}
+	if shelf.Valid {
+		st.ShelfID = &shelf.Int64
+	}
+	return st, err
+}
+
+func (s *Store) UserByKoboToken(ctx context.Context, token string) (int64, error) {
+	var id int64
+	err := s.DB.QueryRowContext(ctx, `SELECT user_id FROM kobo_user_settings WHERE token=?`, token).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, ErrNotFound
+	}
+	return id, err
+}
+
+func (s *Store) SaveKoboState(ctx context.Context, userID, bookID int64, state any) error {
+	raw, _ := json.Marshal(state)
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO kobo_reading_state (user_id, book_id, state_json) VALUES (?, ?, ?)
+		ON CONFLICT(user_id, book_id) DO UPDATE SET state_json=excluded.state_json`, userID, bookID, string(raw))
+	return err
+}
+
+func newID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func filterToRaw(filter any) string {
+	switch v := filter.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	case model.FilterJSON:
+		return string(v)
+	default:
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+}
