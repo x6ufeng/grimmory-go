@@ -1,8 +1,9 @@
 .git
 .gitignore
-data
-books
-bookdrop
+.github
+/data
+/books
+/bookdrop
 **/.angular
 **/node_modules
 frontend/dist
@@ -16,5 +17,3 @@ coverage.out
 .idea
 .vscode
 .DS_Store
-
-.github

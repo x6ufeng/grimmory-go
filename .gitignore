@@ -2,12 +2,12 @@
 grimmory
 grimmory-go
 *.exe
-# Data / vendor
-data/
-books/
-bookdrop/
-web/dist/
-vendor/
+# Runtime dirs at the repo root only (do not ignore frontend **/data or **/bookdrop)
+/data/
+/books/
+/bookdrop/
+/web/dist/
+/vendor/
 # Env / IDE
 .env
 .idea/
