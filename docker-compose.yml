@@ -1,0 +1,66 @@
+# Grimmory Go — single service, SQLite on a data volume.
+# No database sidecar is required.
+#
+# Kobo Store metadata (optional):
+#   KOBO_FETCHER_URL=http://kobo-fetcher:8191 docker compose --profile kobo up --build
+# kobo.com sits behind Cloudflare bot management and rejects ordinary
+# Go/Java TLS fingerprints. The kobo-fetcher sidecar (Python + curl_cffi,
+# Safari impersonation) is the proven way to fetch store pages. Parsing
+# happens in Go. Cover images come from cdn.kobo.com and are downloaded
+# by Grimmory itself.
+#
+# If your live stack isolates Kobo egress through a Cloudflare WARP or
+# other proxy container on a separate Docker network, attach
+# kobo-fetcher to that network and set KOBO_PROXY (http://warp:40000 or
+# socks5h://warp:1080). Do not drop that isolation; Grimmory should not
+# talk to kobo.com directly.
+services:
+  grimmory:
+    build: .
+    image: grimmory-go:local
+    container_name: grimmory
+    environment:
+      - TZ=${TZ:-Etc/UTC}
+      - APP_PATH_CONFIG=/app/data
+      - APP_BOOKDROP_FOLDER=/bookdrop
+      - WEB_DIR=/app/web/dist
+      # Set when starting with --profile kobo:
+      - KOBO_FETCHER_URL=${KOBO_FETCHER_URL:-}
+      # Optional default store, e.g. tw/zh, jp/ja, us/en (settings can override)
+      - KOBO_STORE=${KOBO_STORE:-us/en}
+      # - ALLOWED_ORIGINS=https://app.example.com
+      # - API_DOCS_ENABLED=true
+      # - OIDC_ISSUER=https://idp.example.com
+      # - OIDC_CLIENT_ID=
+      # - OIDC_CLIENT_SECRET=
+      # - OIDC_REDIRECT_URL=https://app.example.com/api/v1/auth/oidc/redirect
+    ports:
+      - "6060:6060"
+    volumes:
+      - ./data:/app/data
+      - ./books:/books
+      - ./bookdrop:/bookdrop
+    restart: unless-stopped
+
+  kobo-fetcher:
+    profiles: ["kobo"]
+    build:
+      context: ./deploy/kobo-fetcher
+    image: kobo-fetcher:1.0
+    container_name: kobo-fetcher
+    environment:
+      # Upstream proxy for kobo.com only, e.g. a WARP/socks container:
+      # KOBO_PROXY=http://warp:40000   or   socks5h://warp:1080
+      - KOBO_PROXY=${KOBO_PROXY:-}
+      - KOBO_IMPERSONATE=${KOBO_IMPERSONATE:-safari,safari_ios,safari17_0}
+      - KOBO_MIN_INTERVAL=${KOBO_MIN_INTERVAL:-1.0}
+    # Not published to the host; only Grimmory should call it.
+    restart: unless-stopped
+    # To use a WARP/proxy network:
+    # networks:
+    #   - default
+    #   - warp
+# networks:
+#   warp:
+#     external: true
+#     name: warp
