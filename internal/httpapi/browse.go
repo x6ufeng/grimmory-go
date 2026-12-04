@@ -276,6 +276,11 @@ func (s *Server) runBookBrowse(r *http.Request, u AuthUser, paginate bool) (brow
 		books = rules.Filter(books, q.MagicFilter)
 	}
 	books = filterBooksByFacets(books, q.Facets)
+	var ferr error
+	books, ferr = s.filterBooksForUser(r.Context(), u.ID, books)
+	if ferr != nil {
+		return browseResult{}, ferr
+	}
 	sortBooks(books, q.Sort, q.Seed)
 
 	totalMembers := len(books)
@@ -646,7 +651,9 @@ func bookFacetValues(b model.Book, key string) []string {
 		}
 		return []string{"shelved"}
 	case "content_rating":
-		// not yet stored as a first-class field
+		if b.Metadata != nil && b.Metadata.ContentRating != "" {
+			return []string{b.Metadata.ContentRating}
+		}
 	case "personal_rating":
 		if b.PersonalRating != nil {
 			return []string{strconv.Itoa(*b.PersonalRating)}
@@ -673,6 +680,10 @@ func bookNumericFacet(b model.Book, key string) (float64, bool) {
 	case "personal_rating":
 		if b.PersonalRating != nil {
 			return float64(*b.PersonalRating), true
+		}
+	case "age_rating":
+		if md != nil && md.AgeRating != nil {
+			return float64(*md.AgeRating), true
 		}
 	case "match_score":
 		if b.MetadataMatchScore != nil {

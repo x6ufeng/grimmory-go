@@ -66,6 +66,11 @@ func main() {
 	}()
 
 	srv := &httpapi.Server{Cfg: cfg, Store: st, Layout: layout, Secret: secret}
+	if err := srv.StartFileWatcher(context.Background()); err != nil {
+		slog.Warn("file watcher", "err", err)
+	} else {
+		defer srv.StopFileWatcher()
+	}
 	httpSrv := &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Port),
 		Handler:           srv.Handler(),

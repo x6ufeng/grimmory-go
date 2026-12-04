@@ -335,6 +335,8 @@ type BookMetadata struct {
 	Categories       []string `json:"categories,omitempty"`
 	Moods            []string `json:"moods,omitempty"`
 	Tags             []string `json:"tags,omitempty"`
+	AgeRating        *int     `json:"ageRating,omitempty"`
+	ContentRating    string   `json:"contentRating,omitempty"`
 	Provider         string   `json:"provider,omitempty"`
 	ThumbnailURL     string   `json:"thumbnailUrl,omitempty"`
 	Rating           *float64 `json:"rating,omitempty"`
@@ -398,11 +400,16 @@ type ReadProgressRequest struct {
 }
 
 type Author struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	SortName    string `json:"sortName,omitempty"`
-	Description string `json:"description,omitempty"`
-	BookCount   int    `json:"bookCount,omitempty"`
+	ID                int64  `json:"id"`
+	Name              string `json:"name"`
+	SortName          string `json:"sortName,omitempty"`
+	Description       string `json:"description,omitempty"`
+	Asin              string `json:"asin,omitempty"`
+	BookCount         int    `json:"bookCount,omitempty"`
+	NameLocked        bool   `json:"nameLocked,omitempty"`
+	DescriptionLocked bool   `json:"descriptionLocked,omitempty"`
+	AsinLocked        bool   `json:"asinLocked,omitempty"`
+	PhotoLocked       bool   `json:"photoLocked,omitempty"`
 }
 
 type BookdropFile struct {
@@ -415,6 +422,42 @@ type BookdropFile struct {
 	OriginalMetadata any    `json:"originalMetadata,omitempty"`
 	FetchedMetadata  any    `json:"fetchedMetadata,omitempty"`
 	CreatedAt        string `json:"createdAt,omitempty"`
+	UpdatedAt        string `json:"updatedAt,omitempty"`
+}
+
+// NestedPage is Spring Data VIA_DTO page JSON used by BookDrop and similar UIs.
+type NestedPage[T any] struct {
+	Content []T            `json:"content"`
+	Page    NestedPageMeta `json:"page"`
+}
+
+type NestedPageMeta struct {
+	Number        int `json:"number"`
+	Size          int `json:"size"`
+	TotalElements int `json:"totalElements"`
+	TotalPages    int `json:"totalPages"`
+}
+
+func NewNestedPage[T any](items []T, total, page, size int) NestedPage[T] {
+	if size <= 0 {
+		size = 50
+	}
+	if page < 0 {
+		page = 0
+	}
+	pages := 0
+	if size > 0 {
+		pages = (total + size - 1) / size
+	}
+	if items == nil {
+		items = []T{}
+	}
+	return NestedPage[T]{
+		Content: items,
+		Page: NestedPageMeta{
+			Number: page, Size: size, TotalElements: total, TotalPages: pages,
+		},
+	}
 }
 
 type Annotation struct {

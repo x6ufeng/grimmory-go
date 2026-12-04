@@ -214,6 +214,48 @@ func (s *Server) enrichAppSettings(ctx context.Context, settings map[string]any)
 		s.Cfg.KoboFetcherURL != "",
 		firstNonEmpty(s.Cfg.KoboStore, metadata.DefaultKoboStore, "us/en"),
 	)
+	if _, ok := settings["metadataPersistenceSettings"]; !ok || settings["metadataPersistenceSettings"] == nil {
+		settings["metadataPersistenceSettings"] = defaultMetadataPersistence()
+	} else if cur := asMap(settings["metadataPersistenceSettings"]); cur != nil {
+		def := defaultMetadataPersistence()
+		// Fill missing nested keys so the UI can enable write-back toggles.
+		if _, ok := cur["saveToOriginalFile"]; !ok {
+			cur["saveToOriginalFile"] = def["saveToOriginalFile"]
+		} else if sto := asMap(cur["saveToOriginalFile"]); sto != nil {
+			defSto := asMap(def["saveToOriginalFile"])
+			for _, key := range []string{"epub", "pdf", "cbx", "audiobook"} {
+				if _, ok := sto[key]; !ok {
+					sto[key] = defSto[key]
+				} else if fm := asMap(sto[key]); fm != nil {
+					if _, ok := fm["enabled"]; !ok {
+						fm["enabled"] = false
+					}
+					if _, ok := fm["maxFileSizeInMb"]; !ok {
+						fm["maxFileSizeInMb"] = 250
+					}
+					sto[key] = fm
+				}
+			}
+			cur["saveToOriginalFile"] = sto
+		}
+		if _, ok := cur["sidecarSettings"]; !ok {
+			cur["sidecarSettings"] = def["sidecarSettings"]
+		} else if sc := asMap(cur["sidecarSettings"]); sc != nil {
+			for k, v := range asMap(def["sidecarSettings"]) {
+				if _, ok := sc[k]; !ok {
+					sc[k] = v
+				}
+			}
+			cur["sidecarSettings"] = sc
+		}
+		if _, ok := cur["convertCbrCb7ToCbz"]; !ok {
+			cur["convertCbrCb7ToCbz"] = false
+		}
+		if _, ok := cur["moveFilesToLibraryPattern"]; !ok {
+			cur["moveFilesToLibraryPattern"] = false
+		}
+		settings["metadataPersistenceSettings"] = cur
+	}
 	return settings
 }
 

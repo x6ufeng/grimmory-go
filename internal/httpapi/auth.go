@@ -167,6 +167,9 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if req.RefreshToken != "" {
 		_ = s.Store.RevokeRefreshToken(r.Context(), req.RefreshToken)
 	}
+	if u, ok := currentUser(r); ok && s.Hub != nil {
+		s.Hub.SendJSONToUser(u.ID, "/user/queue/session-revoked", map[string]any{"reason": "logout"})
+	}
 	writeJSON(w, 200, model.LogoutResponse{LogoutURL: nil})
 }
 

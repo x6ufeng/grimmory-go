@@ -447,3 +447,71 @@ func itoaTest(n int64) string {
 	}
 	return string(b[i:])
 }
+
+func TestMoodFacetPageAndFilter(t *testing.T) {
+	e := setupContract(t)
+	booksDir := t.TempDir()
+	writeMinimalEPUB(t, filepath.Join(booksDir, "mood.epub"), "Mood Book", "Author A")
+	create := `{"name":"MoodLib","paths":[{"path":"` + filepath.ToSlash(booksDir) + `"}]}`
+	rr := e.do(http.MethodPost, "/api/v1/libraries", bytes.NewBufferString(create), "application/json")
+	if rr.Code != 200 {
+		t.Fatalf("create lib %d %s", rr.Code, rr.Body)
+	}
+	var lib model.Library
+	if err := json.Unmarshal(rr.Body.Bytes(), &lib); err != nil || lib.ID == 0 {
+		t.Fatalf("lib %s", rr.Body)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	var books []model.Book
+	for time.Now().Before(deadline) {
+		var err error
+		books, _, err = e.s.Store.ListBooks(context.Background(), 0, &lib.ID, "", 0, 50, "title")
+		if err == nil && len(books) > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(books) == 0 {
+		t.Fatal("scan did not import mood book")
+	}
+	md := model.BookMetadata{Title: "Mood Book", Authors: []string{"Author A"}, Moods: []string{"Hopeful", "Dark"}}
+	if err := e.s.Store.ReplaceMetadata(context.Background(), books[0].ID, md, true); err != nil {
+		t.Fatal(err)
+	}
+
+	rr = e.get("/api/v1/books/facets/mood?size=50")
+	if rr.Code != 200 {
+		t.Fatalf("mood facet %d %s", rr.Code, rr.Body)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	groups, _ := raw["facets"].([]any)
+	if len(groups) == 0 {
+		t.Fatalf("no mood group: %s", rr.Body)
+	}
+	links, _ := groups[0].(map[string]any)["links"].([]any)
+	vals := map[string]bool{}
+	for _, l := range links {
+		if v, ok := l.(map[string]any)["value"].(string); ok {
+			vals[v] = true
+		}
+	}
+	if !vals["Hopeful"] || !vals["Dark"] {
+		t.Fatalf("mood values missing in %v body=%s", vals, rr.Body)
+	}
+
+	rr = e.get("/api/v1/books/page?facet=mood:Hopeful&size=20")
+	page := parseBrowsePage(t, rr)
+	if page.Page.TotalElements < 1 {
+		t.Fatalf("mood filter empty: %s", rr.Body)
+	}
+
+	// match-all moods: book has both Hopeful and Dark
+	rr = e.get("/api/v1/books/page?facet=%2Bmood:Hopeful&facet=%2Bmood:Dark&size=20")
+	page = parseBrowsePage(t, rr)
+	if page.Page.TotalElements < 1 {
+		t.Fatalf("mood matchAll empty: %s", rr.Body)
+	}
+}

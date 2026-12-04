@@ -105,3 +105,34 @@ func (s *Store) FindOrCreateOIDCUser(ctx context.Context, issuer, subject, email
 	}
 	return s.GetUserByID(ctx, uid)
 }
+
+func (s *Store) FindUserIDsByOIDCSubject(ctx context.Context, issuer, subject string) ([]int64, error) {
+	q := `SELECT id FROM users WHERE oidc_subject=?`
+	args := []any{subject}
+	if issuer != "" {
+		q += ` AND (oidc_issuer=? OR oidc_issuer IS NULL OR oidc_issuer='')`
+		args = append(args, issuer)
+	}
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *Store) RevokeRefreshTokensForUser(ctx context.Context, userID int64) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `UPDATE refresh_token SET revoked=1 WHERE user_id=? AND revoked=0`, userID)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

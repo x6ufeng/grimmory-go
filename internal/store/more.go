@@ -363,49 +363,94 @@ func (s *Store) UpsertBookdrop(ctx context.Context, path, name, ext string, size
 	return id, nil
 }
 
+func normalizeBookdropStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "all":
+		return ""
+	case "pending", "pending_review":
+		return "PENDING_REVIEW"
+	case "imported":
+		return "IMPORTED"
+	case "discarded":
+		return "DISCARDED"
+	default:
+		return strings.ToUpper(status)
+	}
+}
+
 func (s *Store) ListBookdrop(ctx context.Context, status string) ([]model.BookdropFile, error) {
-	q := `SELECT id, file_name, file_path, file_size, extension, status, original_metadata, fetched_metadata, created_at FROM bookdrop_file`
+	items, _, err := s.ListBookdropPage(ctx, status, 0, 0)
+	return items, err
+}
+
+func (s *Store) CountBookdrop(ctx context.Context, status string) (int, error) {
+	status = normalizeBookdropStatus(status)
+	q := `SELECT COUNT(*) FROM bookdrop_file`
+	args := []any{}
+	if status != "" {
+		q += ` WHERE status=?`
+		args = append(args, status)
+	}
+	var n int
+	err := s.DB.QueryRowContext(ctx, q, args...).Scan(&n)
+	return n, err
+}
+
+func (s *Store) ListBookdropPage(ctx context.Context, status string, page, size int) ([]model.BookdropFile, int, error) {
+	status = normalizeBookdropStatus(status)
+	total, err := s.CountBookdrop(ctx, status)
+	if err != nil {
+		return nil, 0, err
+	}
+	q := `SELECT id, file_name, file_path, file_size, extension, status, original_metadata, fetched_metadata, created_at, updated_at FROM bookdrop_file`
 	args := []any{}
 	if status != "" {
 		q += ` WHERE status=?`
 		args = append(args, status)
 	}
 	q += ` ORDER BY created_at DESC`
+	if size > 0 {
+		if page < 0 {
+			page = 0
+		}
+		q += ` LIMIT ? OFFSET ?`
+		args = append(args, size, page*size)
+	}
 	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []model.BookdropFile
 	for rows.Next() {
 		var f model.BookdropFile
-		var size sql.NullInt64
-		var ext, orig, fetched sql.NullString
-		var created sql.NullString
-		if err := rows.Scan(&f.ID, &f.FileName, &f.FilePath, &size, &ext, &f.Status, &orig, &fetched, &created); err != nil {
-			return nil, err
+		var sizeN sql.NullInt64
+		var ext, orig, fetched, created, updated sql.NullString
+		if err := rows.Scan(&f.ID, &f.FileName, &f.FilePath, &sizeN, &ext, &f.Status, &orig, &fetched, &created, &updated); err != nil {
+			return nil, 0, err
 		}
-		if size.Valid {
-			f.FileSize = &size.Int64
+		if sizeN.Valid {
+			f.FileSize = &sizeN.Int64
 		}
 		f.Extension = ext.String
 		f.OriginalMetadata = asJSON(orig)
 		f.FetchedMetadata = asJSON(fetched)
 		if created.Valid {
-			if created.Valid {
-				f.CreatedAt = formatTime(created.String)
-			}
+			f.CreatedAt = formatTime(created.String)
+		}
+		if updated.Valid {
+			f.UpdatedAt = formatTime(updated.String)
 		}
 		out = append(out, f)
 	}
 	if out == nil {
 		out = []model.BookdropFile{}
 	}
-	return out, nil
+	return out, total, rows.Err()
 }
 
 func (s *Store) GetBookdrop(ctx context.Context, id int64) (*model.BookdropFile, error) {
-	items, err := s.ListBookdrop(ctx, "")
+	items, _, err := s.ListBookdropPage(ctx, "", 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -417,14 +462,78 @@ func (s *Store) GetBookdrop(ctx context.Context, id int64) (*model.BookdropFile,
 	return nil, ErrNotFound
 }
 
+func (s *Store) ListBookdropByIDs(ctx context.Context, ids []int64) ([]model.BookdropFile, error) {
+	if len(ids) == 0 {
+		return []model.BookdropFile{}, nil
+	}
+	all, err := s.ListBookdrop(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	want := map[int64]struct{}{}
+	for _, id := range ids {
+		want[id] = struct{}{}
+	}
+	out := make([]model.BookdropFile, 0, len(ids))
+	for _, f := range all {
+		if _, ok := want[f.ID]; ok {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) ResolveBookdropIDs(ctx context.Context, selectAll bool, excluded, selected []int64) ([]int64, error) {
+	if !selectAll {
+		if selected == nil {
+			return []int64{}, nil
+		}
+		return append([]int64{}, selected...), nil
+	}
+	all, err := s.ListBookdrop(ctx, "PENDING_REVIEW")
+	if err != nil {
+		return nil, err
+	}
+	excl := map[int64]struct{}{}
+	for _, id := range excluded {
+		excl[id] = struct{}{}
+	}
+	out := make([]int64, 0, len(all))
+	for _, f := range all {
+		if _, skip := excl[f.ID]; skip {
+			continue
+		}
+		out = append(out, f.ID)
+	}
+	return out, nil
+}
+
 func (s *Store) SetBookdropStatus(ctx context.Context, id int64, status string) error {
 	_, err := s.DB.ExecContext(ctx, `UPDATE bookdrop_file SET status=?, updated_at=datetime('now') WHERE id=?`, status, id)
+	return err
+}
+
+func (s *Store) SetBookdropFetchedMetadata(ctx context.Context, id int64, metadata any) error {
+	raw, err := json.Marshal(metadata)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE bookdrop_file SET fetched_metadata=?, updated_at=datetime('now') WHERE id=?`, string(raw), id)
 	return err
 }
 
 func (s *Store) DeleteBookdrop(ctx context.Context, id int64) error {
 	_, err := s.DB.ExecContext(ctx, `DELETE FROM bookdrop_file WHERE id=?`, id)
 	return err
+}
+
+func (s *Store) DeleteBookdrops(ctx context.Context, ids []int64) error {
+	for _, id := range ids {
+		if err := s.DeleteBookdrop(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Annotations
@@ -569,4 +678,21 @@ func filterToRaw(filter any) string {
 		b, _ := json.Marshal(v)
 		return string(b)
 	}
+}
+
+func (s *Store) DeleteBookdropByPath(ctx context.Context, path string) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM bookdrop_file WHERE file_path=?`, path)
+	return err
+}
+
+func (s *Store) FindBookdropIDByPath(ctx context.Context, path string) (int64, bool, error) {
+	var id int64
+	err := s.DB.QueryRowContext(ctx, `SELECT id FROM bookdrop_file WHERE file_path=?`, path).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return id, true, nil
 }

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,12 +8,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/x6ufeng/grimmory-go/internal/auth"
 	"github.com/x6ufeng/grimmory-go/internal/comic"
 	"github.com/x6ufeng/grimmory-go/internal/metadata"
 	"github.com/x6ufeng/grimmory-go/internal/model"
+	"github.com/x6ufeng/grimmory-go/internal/rules"
 	"github.com/x6ufeng/grimmory-go/internal/scan"
 	"github.com/x6ufeng/grimmory-go/internal/storage"
 	"github.com/x6ufeng/grimmory-go/internal/store"
@@ -228,114 +227,6 @@ func (s *Server) listCategories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, items)
 }
 
-func (s *Server) listBookdrop(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireBookdrop(w, r); !ok {
-		return
-	}
-	_, _ = scan.Bookdrop(r.Context(), s.Store, s.Layout)
-	items, err := s.Store.ListBookdrop(r.Context(), r.URL.Query().Get("status"))
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, items)
-}
-
-func (s *Server) bookdropNotify(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireBookdrop(w, r); !ok {
-		return
-	}
-	items, err := s.Store.ListBookdrop(r.Context(), "PENDING_REVIEW")
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"count": len(items)})
-}
-
-func (s *Server) finalizeBookdrop(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireBookdrop(w, r); !ok {
-		return
-	}
-	var body struct {
-		LibraryID int64   `json:"libraryId"`
-		FileIDs   []int64 `json:"fileIds"`
-	}
-	if err := readJSON(r, &body); err != nil || body.LibraryID == 0 {
-		writeErr(w, 400, "libraryId is required")
-		return
-	}
-	lib, err := s.Store.GetLibrary(r.Context(), body.LibraryID)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	var pathID *int64
-	if len(lib.Paths) > 0 {
-		pathID = &lib.Paths[0].ID
-	}
-	imported := 0
-	ids := body.FileIDs
-	if len(ids) == 0 {
-		pending, _ := s.Store.ListBookdrop(r.Context(), "PENDING_REVIEW")
-		for _, f := range pending {
-			ids = append(ids, f.ID)
-		}
-	}
-	for _, id := range ids {
-		f, err := s.Store.GetBookdrop(r.Context(), id)
-		if err != nil {
-			continue
-		}
-		if _, err := scan.ImportOne(r.Context(), s.Store, s.Layout, body.LibraryID, pathID, f.FilePath); err != nil {
-			continue
-		}
-		_ = s.Store.SetBookdropStatus(r.Context(), id, "IMPORTED")
-		imported++
-	}
-	writeJSON(w, 200, map[string]any{"imported": imported})
-}
-
-func (s *Server) deleteBookdropFile(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireBookdrop(w, r); !ok {
-		return
-	}
-	id, _ := pathInt64(r, "id")
-	if err := s.Store.DeleteBookdrop(r.Context(), id); err != nil {
-		storeErr(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) bookdropCover(w http.ResponseWriter, r *http.Request) {
-	id, _ := pathInt64(r, "bookdropId")
-	f, err := s.Store.GetBookdrop(r.Context(), id)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	info, err := metadataparse(f.FilePath)
-	if err != nil || len(info) == 0 {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "image/jpeg")
-	_, _ = w.Write(info)
-}
-
-func (s *Server) requireBookdrop(w http.ResponseWriter, r *http.Request) (AuthUser, bool) {
-	u, ok := requireUser(w, r)
-	if !ok {
-		return u, false
-	}
-	if !u.Permissions.Admin && !u.Permissions.CanAccessBookdrop {
-		writeErr(w, 403, "Forbidden")
-		return u, false
-	}
-	return u, true
-}
-
 func (s *Server) listAnnotations(w http.ResponseWriter, r *http.Request) {
 	u, ok := requireUser(w, r)
 	if !ok {
@@ -427,11 +318,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	switch strings.ToUpper(body.Type) {
 	case "LIBRARY_SCAN", "SCAN", "REFRESH_LIBRARY":
 		if body.LibraryID != 0 {
-			go s.scanLibrary(body.LibraryID)
+			go s.scanLibrary(body.LibraryID, u.ID)
 		} else {
 			libs, _ := s.Store.ListLibraries(r.Context())
 			for _, lib := range libs {
-				go s.scanLibrary(lib.ID)
+				go s.scanLibrary(lib.ID, u.ID)
 			}
 		}
 	case "BOOKDROP_SCAN":
@@ -564,8 +455,16 @@ func (s *Server) opdsAuth(next http.Handler) http.Handler {
 }
 
 func (s *Server) opdsRoot(w http.ResponseWriter, r *http.Request) {
-	s.writeAtom(w, "Grimmory", []atomEntry{
-		{Title: "All books", ID: "urn:grimmory:catalog", Link: "/api/v1/opds/catalog"},
+	size := opdsDefaultPageSize
+	s.writeAtomNav(w, "Grimmory Catalog", "urn:grimmory:root", []atomEntry{
+		{Title: "All books", ID: "urn:grimmory:catalog", Link: fmt.Sprintf("/api/v1/opds/catalog?page=1&size=%d", size), Rel: "subsection", Type: "application/atom+xml;profile=opds-catalog;kind=acquisition"},
+		{Title: "Recently Added", ID: "urn:grimmory:recent", Link: fmt.Sprintf("/api/v1/opds/recent?page=1&size=%d", size), Rel: "subsection", Type: "application/atom+xml;profile=opds-catalog;kind=acquisition"},
+		{Title: "Libraries", ID: "urn:grimmory:libraries", Link: "/api/v1/opds/libraries", Rel: "subsection", Type: "application/atom+xml;profile=opds-catalog;kind=navigation"},
+		{Title: "Shelves", ID: "urn:grimmory:shelves", Link: "/api/v1/opds/shelves", Rel: "subsection", Type: "application/atom+xml;profile=opds-catalog;kind=navigation"},
+		{Title: "Magic Shelves", ID: "urn:grimmory:magic-shelves", Link: "/api/v1/opds/magic-shelves", Rel: "subsection", Type: "application/atom+xml;profile=opds-catalog;kind=navigation"},
+		{Title: "Authors", ID: "urn:grimmory:authors", Link: fmt.Sprintf("/api/v1/opds/authors?page=1&size=%d", size), Rel: "subsection", Type: "application/atom+xml;profile=opds-catalog;kind=navigation"},
+		{Title: "Series", ID: "urn:grimmory:series", Link: fmt.Sprintf("/api/v1/opds/series?page=1&size=%d", size), Rel: "subsection", Type: "application/atom+xml;profile=opds-catalog;kind=navigation"},
+		{Title: "Surprise Me", ID: "urn:grimmory:surprise", Link: "/api/v1/opds/surprise", Rel: "subsection", Type: "application/atom+xml;profile=opds-catalog;kind=acquisition"},
 	})
 }
 
@@ -576,53 +475,152 @@ func (s *Server) opdsSearchDesc(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request) {
 	u, _ := currentUser(r)
+	page, size := opdsPageParams(r)
 	q := r.URL.Query().Get("q")
-	books, _, err := s.Store.ListBooks(r.Context(), u.ID, nil, q, 0, 100, "")
-	if err != nil {
-		storeErr(w, err)
-		return
+	var libID *int64
+	if v := r.URL.Query().Get("libraryId"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			libID = &n
+		}
 	}
-	entries := make([]atomEntry, 0, len(books))
+	author := strings.TrimSpace(r.URL.Query().Get("author"))
+	series := strings.TrimSpace(r.URL.Query().Get("series"))
+	shelfIDs := parseOpdsShelfIDs(r)
+	var magicID int64
+	if p := queryInt64(r, "magicShelfId"); p != nil {
+		magicID = *p
+	}
+
+	restrictions, _ := s.Store.ListContentRestrictions(r.Context(), u.ID)
+	needsMemoryFilter := author != "" || series != "" || magicID > 0 || len(shelfIDs) > 0 || len(restrictions) > 0
+	var books []model.Book
+	var total int
+	var err error
+	if needsMemoryFilter {
+		books, _, err = s.Store.ListBooks(r.Context(), u.ID, libID, q, 0, 0, "title")
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		if magicID > 0 {
+			if ms, merr := s.Store.GetMagicShelf(r.Context(), magicID, u.ID); merr == nil && ms != nil {
+				books = rules.Filter(books, string(ms.FilterJson))
+			} else {
+				books = nil
+			}
+		}
+		if author != "" || series != "" || len(shelfIDs) > 0 {
+			filtered := books[:0]
+			for _, b := range books {
+				if len(shelfIDs) > 0 && !bookOnAnyShelf(b, shelfIDs) {
+					continue
+				}
+				md := b.Metadata
+				if author != "" {
+					if md == nil {
+						continue
+					}
+					ok := false
+					for _, a := range md.Authors {
+						if strings.EqualFold(a, author) || strings.Contains(strings.ToLower(a), strings.ToLower(author)) {
+							ok = true
+							break
+						}
+					}
+					if !ok {
+						continue
+					}
+				}
+				if series != "" {
+					if md == nil || !strings.EqualFold(md.SeriesName, series) {
+						continue
+					}
+				}
+				filtered = append(filtered, b)
+			}
+			books = filtered
+		}
+		books, err = s.filterBooksForUser(r.Context(), u.ID, books)
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		var totalPages int
+		books, total, totalPages = paginateSlice(books, page, size)
+		_ = totalPages
+	} else {
+		books, total, err = s.Store.ListBooks(r.Context(), u.ID, libID, q, page-1, size, "title")
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+	}
+	totalPages := 0
+	if size > 0 {
+		totalPages = (total + size - 1) / size
+	}
+	title := "Grimmory Catalog"
+	feedID := "urn:grimmory:catalog"
+	if magicID > 0 {
+		feedID = fmt.Sprintf("urn:grimmory:magic-shelf:%d", magicID)
+		title = "Magic Shelf"
+	} else if len(shelfIDs) == 1 {
+		feedID = fmt.Sprintf("urn:grimmory:shelf:%d", shelfIDs[0])
+		title = "Shelf"
+	} else if libID != nil {
+		feedID = fmt.Sprintf("urn:grimmory:library:%d", *libID)
+		title = "Library"
+	} else if author != "" {
+		feedID = "urn:grimmory:author:" + author
+		title = "Books by " + author
+	} else if series != "" {
+		feedID = "urn:grimmory:series:" + series
+		title = series + " series"
+	}
 	base := publicBase(r)
+	entries := make([]atomEntry, 0, len(books))
 	for _, b := range books {
-		entries = append(entries, atomEntry{
-			Title: b.Title,
-			ID:    fmt.Sprintf("urn:grimmory:book:%d", b.ID),
-			Link:  fmt.Sprintf("%s/api/v1/opds/books/%d/download", base, b.ID),
-		})
+		entries = append(entries, bookToAtomEntry(base, b))
 	}
-	s.writeAtom(w, "Grimmory catalog", entries)
+	s.writeAtomFeed(w, title, feedID, entries, false, &opdsFeedOpts{
+		Kind: "acquisition", SelfPath: opdsSelfURL(r, page, size),
+		Page: page, Size: size, Total: total, TotalPages: totalPages, Request: r,
+	})
 }
 
-type atomEntry struct{ Title, ID, Link string }
+func parseOpdsShelfIDs(r *http.Request) []int64 {
+	seen := map[int64]bool{}
+	var out []int64
+	add := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			n, err := strconv.ParseInt(part, 10, 64)
+			if err != nil || n <= 0 || seen[n] {
+				continue
+			}
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	add(r.URL.Query().Get("shelfId"))
+	add(r.URL.Query().Get("shelfIds"))
+	return out
+}
 
-func (s *Server) writeAtom(w http.ResponseWriter, title string, entries []atomEntry) {
-	type link struct {
-		XMLName xml.Name `xml:"link"`
-		Href    string   `xml:"href,attr"`
-		Rel     string   `xml:"rel,attr,omitempty"`
-		Type    string   `xml:"type,attr,omitempty"`
+func bookOnAnyShelf(b model.Book, shelfIDs []int64) bool {
+	want := map[int64]bool{}
+	for _, id := range shelfIDs {
+		want[id] = true
 	}
-	type entry struct {
-		Title string `xml:"title"`
-		ID    string `xml:"id"`
-		Link  link   `xml:"link"`
+	for _, sh := range b.Shelves {
+		if want[sh.ID] {
+			return true
+		}
 	}
-	type feed struct {
-		XMLName xml.Name `xml:"feed"`
-		Xmlns   string   `xml:"xmlns,attr"`
-		Title   string   `xml:"title"`
-		ID      string   `xml:"id"`
-		Updated string   `xml:"updated"`
-		Entries []entry  `xml:"entry"`
-	}
-	f := feed{Xmlns: "http://www.w3.org/2005/Atom", Title: title, ID: "urn:grimmory:root", Updated: time.Now().UTC().Format(time.RFC3339)}
-	for _, e := range entries {
-		f.Entries = append(f.Entries, entry{Title: e.Title, ID: e.ID, Link: link{Href: e.Link, Rel: "http://opds-spec.org/acquisition", Type: "application/octet-stream"}})
-	}
-	w.Header().Set("Content-Type", "application/atom+xml;charset=utf-8")
-	_, _ = w.Write([]byte(xml.Header))
-	_ = xml.NewEncoder(w).Encode(f)
+	return false
 }
 
 func publicBase(r *http.Request) string {

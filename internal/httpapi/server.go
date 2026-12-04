@@ -15,9 +15,11 @@ import (
 	"github.com/go-chi/cors"
 
 	"github.com/x6ufeng/grimmory-go/internal/config"
+	"github.com/x6ufeng/grimmory-go/internal/fswatch"
 	"github.com/x6ufeng/grimmory-go/internal/storage"
 	"github.com/x6ufeng/grimmory-go/internal/store"
 	"github.com/x6ufeng/grimmory-go/internal/webui"
+	"github.com/x6ufeng/grimmory-go/internal/ws"
 )
 
 // Server is the HTTP API and (optional) static frontend host.
@@ -26,6 +28,10 @@ type Server struct {
 	Store  *store.Store
 	Layout storage.Layout
 	Secret string
+
+	Hub *ws.Hub
+
+	Watcher *fswatch.Watcher
 
 	scanMu sync.Mutex
 }
@@ -51,6 +57,10 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/api/v1/auth/oidc/redirect", s.oidcRedirect)
 	r.Post("/api/v1/auth/oidc/callback", s.oidcCallback)
 	r.Post("/api/v1/auth/oidc/mobile/callback", s.oidcMobileCallback)
+	r.Post("/api/v1/auth/oidc/backchannel-logout", s.oidcBackchannelLogout)
+
+	// STOMP-over-WebSocket (compatible subset for Angular rx-stomp).
+	r.Get("/ws", s.serveWS)
 
 	// OPDS (basic auth or JWT)
 	r.Group(func(r chi.Router) {
@@ -61,6 +71,24 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/api/v2/opds/search.opds", s.opdsSearchDesc)
 		r.Get("/api/v1/opds/catalog", s.opdsCatalog)
 		r.Get("/api/v2/opds/catalog", s.opdsCatalog)
+		r.Get("/api/v1/opds/libraries", s.opdsLibraries)
+		r.Get("/api/v2/opds/libraries", s.opdsLibraries)
+		r.Get("/api/v1/opds/shelves", s.opdsShelves)
+		r.Get("/api/v2/opds/shelves", s.opdsShelves)
+		r.Get("/api/v1/opds/recent", s.opdsRecent)
+		r.Get("/api/v2/opds/recent", s.opdsRecent)
+		r.Get("/api/v1/opds/magic-shelves", s.opdsMagicShelves)
+		r.Get("/api/v2/opds/magic-shelves", s.opdsMagicShelves)
+		r.Get("/api/v1/opds/series", s.opdsSeries)
+		r.Get("/api/v2/opds/series", s.opdsSeries)
+		r.Get("/api/v1/opds/authors", s.opdsAuthorsNav)
+		r.Get("/api/v2/opds/authors", s.opdsAuthorsNav)
+		r.Get("/api/v1/opds/surprise", s.opdsSurprise)
+		r.Get("/api/v2/opds/surprise", s.opdsSurprise)
+		r.Get("/api/v1/opds/{bookId}/cover", s.opdsCover)
+		r.Get("/api/v2/opds/{bookId}/cover", s.opdsCover)
+		r.Get("/api/v1/opds/{bookId}/download", s.downloadBook)
+		r.Get("/api/v2/opds/{bookId}/download", s.downloadBook)
 		r.Get("/api/v1/opds/books/{bookId}/download", s.downloadBook)
 		r.Get("/api/v2/opds/books/{bookId}/download", s.downloadBook)
 	})
@@ -87,6 +115,8 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/v1/books/{bookId}/download", s.koboDownload)
 		r.Post("/v1/auth/device", s.koboDeviceAuth)
 		r.Get("/v1/user/profile", s.koboProfile)
+		r.Post("/v1/analytics/gettests", s.koboAnalyticsGetTests)
+		r.Post("/v1/analytics/event", s.koboAnalyticsEvent)
 	})
 
 	// Authenticated API
@@ -165,6 +195,52 @@ func (s *Server) Handler() http.Handler {
 		r.Delete("/api/magic-shelves/{id}", s.deleteMagicShelf)
 
 		r.Get("/api/v1/authors", s.listAuthors)
+		r.Get("/api/v1/authors/page", s.pageAuthors)
+		r.Get("/api/v1/authors/facets", s.authorFacetIndex)
+		r.Get("/api/v1/authors/facets/{facetName}", s.authorFacetPage)
+		r.Get("/api/v1/authors/ids", s.authorIDs)
+		r.Get("/api/v1/authors/{id}", s.getAuthor)
+		r.Get("/api/v1/authors/{id}/photo", s.authorPhoto)
+		r.Post("/api/v1/authors/{id}/photo/upload", s.uploadAuthorPhoto)
+		r.Post("/api/v1/authors/{id}/photo/url", s.uploadAuthorPhotoURL)
+		r.Put("/api/v1/authors/{id}", s.updateAuthor)
+		r.Get("/api/v1/authors/{id}/search-metadata", s.searchAuthorMetadata)
+		r.Post("/api/v1/authors/{id}/match", s.matchAuthor)
+		r.Post("/api/v1/authors/{id}/quick-match", s.quickMatchAuthor)
+		r.Get("/api/v1/authors/{id}/search-photos", s.searchAuthorPhotos)
+		r.Post("/api/v1/authors/auto-match", s.autoMatchAuthors)
+		r.Post("/api/v1/authors/unmatch", s.unmatchAuthors)
+		r.Get("/api/authors/{id}/photo", s.authorPhoto)
+
+		r.Get("/api/v1/books/{bookId}/recommendations", s.bookRecommendations)
+		r.Get("/api/v1/books/{bookId}/sidecar", s.getSidecar)
+		r.Get("/api/v1/books/{bookId}/sidecar/status", s.sidecarStatus)
+		r.Post("/api/v1/books/{bookId}/sidecar/export", s.exportSidecar)
+		r.Post("/api/v1/books/{bookId}/sidecar/import", s.importSidecar)
+		r.Post("/api/v1/libraries/{libraryId}/sidecar/export-all", s.bulkExportSidecars)
+		r.Post("/api/v1/libraries/{libraryId}/sidecar/import-all", s.bulkImportSidecars)
+
+		r.Get("/api/v1/users/{userId}/content-restrictions", s.listContentRestrictions)
+		r.Post("/api/v1/users/{userId}/content-restrictions", s.addContentRestriction)
+		r.Put("/api/v1/users/{userId}/content-restrictions", s.replaceContentRestrictions)
+		r.Delete("/api/v1/users/{userId}/content-restrictions/{restrictionId}", s.deleteContentRestriction)
+		r.Delete("/api/v1/users/{userId}/content-restrictions", s.deleteAllContentRestrictions)
+
+		r.Get("/api/v1/reviews", s.listReviews)
+		r.Get("/api/v2/book-notes/book/{bookId}", s.listBookNotesV2)
+		r.Post("/api/v2/book-notes", s.createBookNoteV2)
+		r.Put("/api/v2/book-notes/{id}", s.updateBookNoteV2)
+		r.Delete("/api/v2/book-notes/{id}", s.deleteBookNoteV2)
+
+		r.Post("/api/v1/reading-sessions", s.createReadingSession)
+		r.Get("/api/v1/reading-sessions", s.listReadingSessions)
+		r.Get("/api/v1/bookmarks", s.listBookmarks)
+		r.Post("/api/v1/bookmarks", s.createBookmark)
+		r.Delete("/api/v1/bookmarks/{id}", s.deleteBookmark)
+
+		r.Get("/api/v1/user-stats/heatmap", s.userStatsHeatmap)
+		r.Get("/api/v1/user-stats/reading-dates", s.userStatsHeatmap)
+		r.Post("/api/v1/auth/oidc/test", s.oidcTest)
 		r.Get("/api/v1/series", s.listSeries)
 		r.Get("/api/v1/tags", s.listTags)
 		r.Get("/api/v1/categories", s.listCategories)
@@ -178,14 +254,22 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/api/v1/custom-fonts/{fontId}/file", s.serveCustomFont)
 
 		r.Get("/api/v1/bookdrop/files", s.listBookdrop)
-		r.Get("/api/v1/bookdrop/notifications", s.bookdropNotify)
-		r.Post("/api/v1/bookdrop/finalize", s.finalizeBookdrop)
+		r.Get("/api/v1/bookdrop/notification", s.bookdropNotify)
+		r.Get("/api/v1/bookdrop/notifications", s.bookdropNotify) // legacy alias
+		r.Post("/api/v1/bookdrop/imports/finalize", s.finalizeBookdrop)
+		r.Post("/api/v1/bookdrop/finalize", s.finalizeBookdrop) // legacy alias
+		r.Post("/api/v1/bookdrop/files/discard", s.discardBookdropFiles)
+		r.Post("/api/v1/bookdrop/rescan", s.rescanBookdrop)
+		r.Post("/api/v1/bookdrop/files/extract-pattern", s.extractBookdropPattern)
+		r.Post("/api/v1/bookdrop/files/bulk-edit", s.bulkEditBookdrop)
 		r.Delete("/api/v1/bookdrop/files/{id}", s.deleteBookdropFile)
 		r.Get("/api/v1/media/bookdrop/{bookdropId}/cover", s.bookdropCover)
 
 		r.Post("/api/v1/metadata/fetch", s.fetchMetadata)
 		r.Put("/api/v1/books/{bookId}/metadata", s.updateMetadata)
 		r.Post("/api/v1/metadata/refresh", s.refreshMetadata)
+		r.Post("/api/v1/books/metadata/manage/consolidate", s.consolidateMetadata)
+		r.Post("/api/v1/books/metadata/manage/delete", s.deleteMetadataValues)
 
 		r.Get("/api/v1/annotations", s.listAnnotations)
 		r.Post("/api/v1/annotations", s.createAnnotation)
@@ -212,6 +296,13 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/api/v1/email/book/{bookId}", s.sendBookEmail)
 
 		r.Post("/api/v1/files/upload", s.uploadFiles)
+		r.Post("/api/v1/files/upload/bookdrop", s.uploadBookdrop)
+
+		r.Get("/api/v1/metadata/providers", s.listMetadataProviders)
+		r.Put("/api/v1/books/metadata/toggle-all-lock", s.toggleAllMetadataLocks)
+		r.Put("/api/v1/books/metadata/toggle-field-locks", s.toggleFieldLocks)
+		r.Post("/api/v1/books/metadata/recalculate-match-scores", s.recalculateMatchScores)
+		r.Post("/api/v1/books/{bookId}/metadata/audiobook-cover/upload", s.uploadAudiobookCover)
 
 		// Reader streaming (JWT also accepted as ?token=)
 		r.Get("/api/v1/epub/{bookId}/file", s.downloadBook)

@@ -210,7 +210,7 @@ func (s *Store) loadBooks(ctx context.Context, userID int64, where string, args 
 	q := `SELECT b.id, b.library_id, l.name, b.library_path_id, b.metadata_match_score, b.is_physical, b.added_on, b.book_cover_hash,
 		m.title, m.subtitle, m.publisher, m.published_date, m.description, m.series_name, m.series_number, m.series_total,
 		m.isbn_13, m.isbn_10, m.page_count, m.language, m.rating, m.google_id, m.openlibrary_id, m.asin, m.cover_updated_on,
-		m.goodreads_id, m.goodreads_rating, m.goodreads_review_count, m.external_url
+		m.goodreads_id, m.goodreads_rating, m.goodreads_review_count, m.external_url, m.age_rating, m.content_rating, m.narrator
 	FROM book b
 	JOIN library l ON l.id = b.library_id
 	LEFT JOIN book_metadata m ON m.book_id = b.id
@@ -241,12 +241,12 @@ func (s *Store) loadBooks(ctx context.Context, userID int64, where string, args 
 		var seriesNum sql.NullFloat64
 		var seriesTotal, pageCount sql.NullInt64
 		var rating, grRating sql.NullFloat64
-		var coverUp, grID, extURL sql.NullString
-		var grReviews sql.NullInt64
+		var coverUp, grID, extURL, contentRating, narrator sql.NullString
+		var grReviews, ageRating sql.NullInt64
 		if err := rows.Scan(&b.ID, &b.LibraryID, &b.LibraryName, &libPathID, &score, &physical, &addedOn, &coverHash,
 			&title, &subtitle, &publisher, &pubDate, &desc, &series, &seriesNum, &seriesTotal,
 			&isbn13, &isbn10, &pageCount, &lang, &rating, &google, &ol, &asin, &coverUp,
-			&grID, &grRating, &grReviews, &extURL); err != nil {
+			&grID, &grRating, &grReviews, &extURL, &ageRating, &contentRating, &narrator); err != nil {
 			return nil, err
 		}
 		b.Title = title.String
@@ -304,6 +304,12 @@ func (s *Store) loadBooks(ctx context.Context, userID int64, where string, args 
 		if coverUp.Valid {
 			meta.CoverUpdatedOn = formatTimePtr(coverUp)
 		}
+		if ageRating.Valid {
+			v := int(ageRating.Int64)
+			meta.AgeRating = &v
+		}
+		meta.ContentRating = contentRating.String
+		meta.Narrator = narrator.String
 		b.Metadata = &meta
 		books = append(books, b)
 		ids = append(ids, b.ID)
@@ -382,6 +388,13 @@ func (s *Store) attachBookRelations(ctx context.Context, books []model.Book, ids
 	if err := s.mapNames(ctx, `SELECT m.book_id, t.name FROM book_metadata_tag_mapping m JOIN tag t ON t.id=m.tag_id WHERE m.book_id IN (`+in+`)`, args, func(bookID int64, name string) {
 		if i, ok := index[bookID]; ok && books[i].Metadata != nil {
 			books[i].Metadata.Tags = append(books[i].Metadata.Tags, name)
+		}
+	}); err != nil {
+		return err
+	}
+	if err := s.mapNames(ctx, `SELECT m.book_id, mo.name FROM book_metadata_mood_mapping m JOIN mood mo ON mo.id=m.mood_id WHERE m.book_id IN (`+in+`)`, args, func(bookID int64, name string) {
+		if i, ok := index[bookID]; ok && books[i].Metadata != nil {
+			books[i].Metadata.Moods = append(books[i].Metadata.Moods, name)
 		}
 	}); err != nil {
 		return err
@@ -545,6 +558,7 @@ func (s *Store) GetPrimaryFile(ctx context.Context, bookID int64) (*model.BookFi
 }
 
 func (s *Store) UpdateMetadata(ctx context.Context, bookID int64, m model.BookMetadata) error {
+	// Partial upsert used by refresh/providers: only overwrite non-empty scalars.
 	_, err := s.DB.ExecContext(ctx, `UPDATE book_metadata SET
 		title=COALESCE(NULLIF(?,''), title),
 		subtitle=CASE WHEN ? IS NULL THEN subtitle ELSE ? END,
@@ -588,57 +602,166 @@ func (s *Store) UpdateMetadata(ctx context.Context, bookID int64, m model.BookMe
 		return err
 	}
 	if m.Authors != nil {
-		if _, err := s.DB.ExecContext(ctx, `DELETE FROM book_metadata_author_mapping WHERE book_id=?`, bookID); err != nil {
-			return err
-		}
-		tx, err := s.DB.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		if err := attachNames(ctx, tx, bookID, m.Authors, "author", "book_metadata_author_mapping", "author_id"); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
+		if err := s.replaceNames(ctx, bookID, m.Authors, "author", "book_metadata_author_mapping", "author_id"); err != nil {
 			return err
 		}
 	}
 	if m.Categories != nil {
-		tx, err := s.DB.BeginTx(ctx, nil)
-		if err != nil {
+		if err := s.replaceNames(ctx, bookID, m.Categories, "category", "book_metadata_category_mapping", "category_id"); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM book_metadata_category_mapping WHERE book_id=?`, bookID); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err := attachNames(ctx, tx, bookID, m.Categories, "category", "book_metadata_category_mapping", "category_id"); err != nil {
-			tx.Rollback()
-			return err
-		}
-		_ = tx.Commit()
 	}
 	if m.Tags != nil {
-		tx, err := s.DB.BeginTx(ctx, nil)
-		if err != nil {
+		if err := s.replaceNames(ctx, bookID, m.Tags, "tag", "book_metadata_tag_mapping", "tag_id"); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM book_metadata_tag_mapping WHERE book_id=?`, bookID); err != nil {
-			tx.Rollback()
+	}
+	if m.Moods != nil {
+		if err := s.replaceNames(ctx, bookID, m.Moods, "mood", "book_metadata_mood_mapping", "mood_id"); err != nil {
 			return err
 		}
-		if err := attachNames(ctx, tx, bookID, m.Tags, "tag", "book_metadata_tag_mapping", "tag_id"); err != nil {
-			tx.Rollback()
-			return err
-		}
-		_ = tx.Commit()
 	}
 	_ = s.UpsertFTS(ctx, bookID)
 	return nil
 }
 
+// ReplaceMetadata writes scalar fields and optionally replaces authors/categories/tags/moods.
+// When replaceLists is false, list fields are left untouched (nil incoming lists).
+func (s *Store) ReplaceMetadata(ctx context.Context, bookID int64, m model.BookMetadata, replaceLists bool) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE book_metadata SET
+		title=COALESCE(?, ''),
+		subtitle=?,
+		publisher=?,
+		description=?,
+		series_name=?,
+		isbn_13=?,
+		isbn_10=?,
+		language=?,
+		google_id=?,
+		openlibrary_id=?,
+		asin=?,
+		page_count=?,
+		goodreads_id=?,
+		goodreads_rating=?,
+		goodreads_review_count=?,
+		external_url=?,
+		published_date=?,
+		series_number=?,
+		series_total=?,
+		age_rating=?,
+		content_rating=?,
+		narrator=?,
+		title_locked=COALESCE(?, title_locked),
+		authors_locked=COALESCE(?, authors_locked),
+		categories_locked=COALESCE(?, categories_locked),
+		tags_locked=COALESCE(?, tags_locked),
+		cover_locked=COALESCE(?, cover_locked)
+		WHERE book_id=?`,
+		m.Title,
+		nullIfBlank(m.Subtitle),
+		nullIfBlank(m.Publisher),
+		nullIfBlank(m.Description),
+		nullIfBlank(m.SeriesName),
+		nullIfBlank(m.Isbn13),
+		nullIfBlank(m.Isbn10),
+		nullIfBlank(m.Language),
+		nullIfBlank(m.GoogleID),
+		nullIfBlank(m.OpenlibraryID),
+		nullIfBlank(m.Asin),
+		m.PageCount,
+		nullIfBlank(m.GoodreadsID),
+		m.GoodreadsRating,
+		m.GoodreadsReviews,
+		nullIfBlank(m.ExternalURL),
+		nilablePtr(m.PublishedDate),
+		m.SeriesNumber,
+		m.SeriesTotal,
+		m.AgeRating,
+		nullIfBlank(m.ContentRating),
+		nullIfBlank(m.Narrator),
+		boolPtrSQL(m.TitleLocked),
+		boolPtrSQL(m.AuthorsLocked),
+		boolPtrSQL(m.CategoriesLocked),
+		boolPtrSQL(m.TagsLocked),
+		boolPtrSQL(m.CoverLocked),
+		bookID)
+	if err != nil {
+		return err
+	}
+	if replaceLists {
+		if m.Authors != nil {
+			if err := s.replaceNames(ctx, bookID, m.Authors, "author", "book_metadata_author_mapping", "author_id"); err != nil {
+				return err
+			}
+		}
+		if m.Categories != nil {
+			if err := s.replaceNames(ctx, bookID, m.Categories, "category", "book_metadata_category_mapping", "category_id"); err != nil {
+				return err
+			}
+		}
+		if m.Tags != nil {
+			if err := s.replaceNames(ctx, bookID, m.Tags, "tag", "book_metadata_tag_mapping", "tag_id"); err != nil {
+				return err
+			}
+		}
+		if m.Moods != nil {
+			if err := s.replaceNames(ctx, bookID, m.Moods, "mood", "book_metadata_mood_mapping", "mood_id"); err != nil {
+				return err
+			}
+		}
+	}
+	_ = s.UpsertFTS(ctx, bookID)
+	return nil
+}
+
+func (s *Store) replaceNames(ctx context.Context, bookID int64, names []string, table, mapTable, idCol string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+mapTable+` WHERE book_id=?`, bookID); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if err := attachNames(ctx, tx, bookID, names, table, mapTable, idCol); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func nullIfBlank(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return s
+}
+
+func boolPtrSQL(v *bool) any {
+	if v == nil {
+		return nil
+	}
+	if *v {
+		return 1
+	}
+	return 0
+}
+
+// MetadataLocks loads lock flags for metaapply.
+func (s *Store) MetadataLocks(ctx context.Context, bookID int64) (title, authors, categories, tags, cover, language, pageCount, seriesName, seriesNumber, subtitle, publisher, publishedDate, description bool, err error) {
+	var t, a, c, tg, cv, lang, pc, sn, snum, sub, pub, pd, desc int
+	err = s.DB.QueryRowContext(ctx, `SELECT title_locked, authors_locked, categories_locked, tags_locked, cover_locked,
+		language_locked, page_count_locked, series_name_locked, series_number_locked, subtitle_locked, publisher_locked,
+		published_date_locked, description_locked FROM book_metadata WHERE book_id=?`, bookID).
+		Scan(&t, &a, &c, &tg, &cv, &lang, &pc, &sn, &snum, &sub, &pub, &pd, &desc)
+	if err != nil {
+		return
+	}
+	return t == 1, a == 1, c == 1, tg == 1, cv == 1, lang == 1, pc == 1, sn == 1, snum == 1, sub == 1, pub == 1, pd == 1, desc == 1, nil
+}
+
 func (s *Store) ListAuthors(ctx context.Context) ([]model.Author, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT a.id, a.name, COALESCE(a.sort_name,''), COUNT(m.book_id)
+	rows, err := s.DB.QueryContext(ctx, `SELECT a.id, a.name, COALESCE(a.sort_name,''), COALESCE(a.description,''), COALESCE(a.asin,''), COALESCE(a.photo_locked,0), COUNT(m.book_id)
 		FROM author a LEFT JOIN book_metadata_author_mapping m ON m.author_id=a.id GROUP BY a.id ORDER BY a.name`)
 	if err != nil {
 		return nil, err
@@ -647,7 +770,7 @@ func (s *Store) ListAuthors(ctx context.Context) ([]model.Author, error) {
 	var out []model.Author
 	for rows.Next() {
 		var a model.Author
-		if err := rows.Scan(&a.ID, &a.Name, &a.SortName, &a.BookCount); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.SortName, &a.Description, &a.Asin, &a.PhotoLocked, &a.BookCount); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -885,4 +1008,75 @@ func nilablePtrVal(s *string) any {
 		return ""
 	}
 	return *s
+}
+
+// GetBookFile returns a specific file belonging to bookID.
+func (s *Store) GetBookFile(ctx context.Context, bookID, fileID int64) (*model.BookFile, error) {
+	var f model.BookFile
+	var sub, typ, arch, desc sql.NullString
+	var size sql.NullInt64
+	var added sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT id, book_id, file_name, file_path, file_sub_path, is_book, is_folder_based, book_type, archive_type, file_size_kb, extension, description, added_on
+		FROM book_file WHERE book_id=? AND id=?`, bookID, fileID).Scan(
+		&f.ID, &f.BookID, &f.FileName, &f.FilePath, &sub, &f.IsBook, &f.FolderBased, &typ, &arch, &size, &f.Extension, &desc, &added)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	f.FileSubPath = sub.String
+	f.BookType = typ.String
+	f.ArchiveType = arch.String
+	f.Description = desc.String
+	if size.Valid {
+		f.FileSizeKb = &size.Int64
+	}
+	f.AddedOn = timePtr(added)
+	return &f, nil
+}
+
+// AddBookFile attaches an additional file row to an existing book (alternative format).
+func (s *Store) AddBookFile(ctx context.Context, bookID int64, in FileInsert) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO book_file (book_id, file_name, file_path, file_sub_path, is_book, is_folder_based, book_type, file_size_kb, extension, file_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		bookID, in.FileName, in.FilePath, emptyNil(in.FileSubPath), in.IsBook, in.FolderBased,
+		in.BookType, in.FileSizeKb, in.Extension, emptyNil(in.FileHash))
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	return id, nil
+}
+
+// BookLibraryIDs maps book IDs to their library IDs.
+func (s *Store) BookLibraryIDs(ctx context.Context, bookIDs []int64) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	if len(bookIDs) == 0 {
+		return out, nil
+	}
+	in, args := inClause(bookIDs)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, library_id FROM book WHERE id IN (`+in+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, lib int64
+		if err := rows.Scan(&id, &lib); err != nil {
+			return nil, err
+		}
+		out[id] = lib
+	}
+	return out, rows.Err()
+}
+
+// BookLibraryID returns the library for one book.
+func (s *Store) BookLibraryID(ctx context.Context, bookID int64) (int64, error) {
+	var lib int64
+	err := s.DB.QueryRowContext(ctx, `SELECT library_id FROM book WHERE id=?`, bookID).Scan(&lib)
+	if err == sql.ErrNoRows {
+		return 0, ErrNotFound
+	}
+	return lib, err
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/x6ufeng/grimmory-go/internal/fingerprint"
 	"github.com/x6ufeng/grimmory-go/internal/metadata"
@@ -20,7 +21,24 @@ type Result struct {
 	Errors   int
 }
 
+// ProgressFunc is called after each file is considered (imported or skipped).
+type ProgressFunc func(processed, total int, bookTitle string, bookID int64, imported bool)
+
+// inFlight dedupes concurrent imports of the same absolute path / hash.
+var inFlight sync.Map // key string -> *sync.Mutex
+
+func lockKey(key string) func() {
+	v, _ := inFlight.LoadOrStore(key, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
 func Library(ctx context.Context, st *store.Store, layout storage.Layout, libraryID int64) (Result, error) {
+	return LibraryWithProgress(ctx, st, layout, libraryID, nil)
+}
+
+func LibraryWithProgress(ctx context.Context, st *store.Store, layout storage.Layout, libraryID int64, progress ProgressFunc) (Result, error) {
 	lib, err := st.GetLibrary(ctx, libraryID)
 	if err != nil {
 		return Result{}, err
@@ -30,15 +48,16 @@ func Library(ctx context.Context, st *store.Store, layout storage.Layout, librar
 	for _, f := range lib.AllowedFormats {
 		allowed[strings.ToUpper(f)] = true
 	}
+
+	type item struct {
+		path string
+		lpID int64
+	}
+	var items []item
 	for _, p := range lib.Paths {
 		lpID := p.ID
-		err := filepath.WalkDir(p.Path, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				slog.Warn("scan walk", "path", path, "err", err)
-				res.Errors++
-				return nil
-			}
-			if d.IsDir() {
+		_ = filepath.WalkDir(p.Path, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
 				return nil
 			}
 			ext := strings.ToLower(filepath.Ext(path))
@@ -49,16 +68,32 @@ func Library(ctx context.Context, st *store.Store, layout storage.Layout, librar
 			if len(allowed) > 0 && !allowed[typ] && !allowed[strings.TrimPrefix(ext, ".")] {
 				return nil
 			}
-			if err := importFile(ctx, st, layout, libraryID, &lpID, path, typ, ext); err != nil {
-				slog.Warn("import failed", "path", path, "err", err)
-				res.Errors++
-				return nil
-			}
-			res.Imported++
+			items = append(items, item{path: path, lpID: lpID})
 			return nil
 		})
+	}
+	total := len(items)
+	for i, it := range items {
+		lpID := it.lpID
+		ext := strings.ToLower(filepath.Ext(it.path))
+		typ := storage.BookTypeFromExt(ext)
+		id, imported, title, err := importFileID(ctx, st, layout, libraryID, &lpID, it.path, typ, ext)
+		processed := i + 1
 		if err != nil {
-			return res, err
+			slog.Warn("import failed", "path", it.path, "err", err)
+			res.Errors++
+			if progress != nil {
+				progress(processed, total, filepath.Base(it.path), 0, false)
+			}
+			continue
+		}
+		if imported {
+			res.Imported++
+		} else {
+			res.Skipped++
+		}
+		if progress != nil {
+			progress(processed, total, title, id, imported)
 		}
 	}
 	return res, nil
@@ -66,32 +101,44 @@ func Library(ctx context.Context, st *store.Store, layout storage.Layout, librar
 
 func ImportOne(ctx context.Context, st *store.Store, layout storage.Layout, libraryID int64, libraryPathID *int64, path string) (int64, error) {
 	ext := strings.ToLower(filepath.Ext(path))
-	return importFileID(ctx, st, layout, libraryID, libraryPathID, path, storage.BookTypeFromExt(ext), ext)
+	id, _, _, err := importFileID(ctx, st, layout, libraryID, libraryPathID, path, storage.BookTypeFromExt(ext), ext)
+	return id, err
 }
 
 func importFile(ctx context.Context, st *store.Store, layout storage.Layout, libraryID int64, libraryPathID *int64, path, typ, ext string) error {
-	_, err := importFileID(ctx, st, layout, libraryID, libraryPathID, path, typ, ext)
+	_, _, _, err := importFileID(ctx, st, layout, libraryID, libraryPathID, path, typ, ext)
 	return err
 }
 
-func importFileID(ctx context.Context, st *store.Store, layout storage.Layout, libraryID int64, libraryPathID *int64, path, typ, ext string) (int64, error) {
+// importFileID returns bookID, whether a new row was inserted, title, error.
+func importFileID(ctx context.Context, st *store.Store, layout storage.Layout, libraryID int64, libraryPathID *int64, path, typ, ext string) (int64, bool, string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
 	}
+	unlock := lockKey("path:" + abs)
+	defer unlock()
+
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return 0, err
+		return 0, false, "", err
 	}
 	hash, err := fileHash(abs)
 	if err != nil {
-		return 0, err
+		return 0, false, "", err
 	}
+	unlockHash := lockKey("hash:" + hash)
+	defer unlockHash()
+
 	if bookID, fileID, ok, err := st.FindFileByHashOrPath(ctx, hash, abs); err != nil {
-		return 0, err
+		return 0, false, "", err
 	} else if ok {
 		_ = st.UpdateFileHash(ctx, fileID, hash)
-		return bookID, nil
+		title := filepath.Base(abs)
+		if b, err := st.GetBook(ctx, bookID, 0); err == nil && b.Metadata != nil && b.Metadata.Title != "" {
+			title = b.Metadata.Title
+		}
+		return bookID, false, title, nil
 	}
 	info, _ := metadata.ParseFile(abs)
 	sizeKb := fi.Size() / 1024
@@ -127,14 +174,27 @@ func importFileID(ctx context.Context, st *store.Store, layout storage.Layout, l
 	}
 	id, err := st.InsertBook(ctx, in)
 	if err != nil {
-		return 0, err
+		// Race: another scanner inserted the same path/hash.
+		if bookID, fileID, ok, _ := st.FindFileByHashOrPath(ctx, hash, abs); ok {
+			_ = st.UpdateFileHash(ctx, fileID, hash)
+			title := info.Title
+			if title == "" {
+				title = filepath.Base(abs)
+			}
+			return bookID, false, title, nil
+		}
+		return 0, false, "", err
 	}
 	if len(info.Cover) > 0 {
 		if h, err := layout.SaveCover(id, bytes.NewReader(info.Cover)); err == nil {
 			_ = st.SetCoverHash(ctx, id, h)
 		}
 	}
-	return id, nil
+	title := info.Title
+	if title == "" {
+		title = filepath.Base(abs)
+	}
+	return id, true, title, nil
 }
 
 func fileHash(path string) (string, error) {

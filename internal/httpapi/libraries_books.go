@@ -3,13 +3,17 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/x6ufeng/grimmory-go/internal/metaapply"
 	"github.com/x6ufeng/grimmory-go/internal/metadata"
 	"github.com/x6ufeng/grimmory-go/internal/model"
 	"github.com/x6ufeng/grimmory-go/internal/rules"
@@ -65,7 +69,8 @@ func (s *Server) createLibrary(w http.ResponseWriter, r *http.Request) {
 	if !u.Permissions.Admin {
 		_ = s.Store.SetUserLibraries(r.Context(), u.ID, appendIDs(nil, lib.ID))
 	}
-	go s.scanLibrary(lib.ID)
+	s.syncLibraryWatch(lib.ID)
+	go s.scanLibrary(lib.ID, u.ID)
 	writeJSON(w, 200, lib)
 }
 
@@ -88,6 +93,7 @@ func (s *Server) updateLibrary(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
+	s.syncLibraryWatch(lib.ID)
 	writeJSON(w, 200, lib)
 }
 
@@ -103,6 +109,9 @@ func (s *Server) deleteLibrary(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.DeleteLibrary(r.Context(), id); err != nil {
 		storeErr(w, err)
 		return
+	}
+	if s.Watcher != nil {
+		s.Watcher.UnregisterLibrary(id)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -180,7 +189,8 @@ func (s *Server) rescanLibrary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid libraryId")
 		return
 	}
-	go s.scanLibrary(id)
+	u, _ := currentUser(r)
+	go s.scanLibrary(id, u.ID)
 	writeJSON(w, 202, map[string]any{"status": "accepted", "libraryId": id})
 }
 
@@ -193,13 +203,14 @@ func (s *Server) scanAllLibraries(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
+	u, _ := currentUser(r)
 	for _, lib := range libs {
-		go s.scanLibrary(lib.ID)
+		go s.scanLibrary(lib.ID, u.ID)
 	}
 	writeJSON(w, 200, len(libs))
 }
 
-func (s *Server) scanLibrary(libraryID int64) {
+func (s *Server) scanLibrary(libraryID, initiatorUserID int64) {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
 	ctx := background()
@@ -207,14 +218,50 @@ func (s *Server) scanLibrary(libraryID int64) {
 	if err != nil {
 		return
 	}
-	res, err := scan.Library(ctx, s.Store, s.Layout, libraryID)
+	hub := s.ensureHub()
+	sendProgress := func(payload map[string]any) {
+		if initiatorUserID > 0 {
+			hub.SendJSONToUser(initiatorUserID, "/user/queue/task-progress", payload)
+			return
+		}
+		// Fallback when no initiator (background cron): admins / manageLibrary only.
+		s.broadcastToPermissions("/user/queue/task-progress", payload, "admin", "manageLibrary")
+	}
+	sendProgress(map[string]any{
+		"taskId": id, "taskType": "LIBRARY_SCAN", "message": "Starting library scan",
+		"progress": 0, "taskStatus": "IN_PROGRESS",
+	})
+	res, err := scan.LibraryWithProgress(ctx, s.Store, s.Layout, libraryID, func(processed, total int, bookTitle string, bookID int64, imported bool) {
+		pct := 0
+		if total > 0 {
+			pct = processed * 100 / total
+		}
+		sendProgress(map[string]any{
+			"taskId": id, "taskType": "LIBRARY_SCAN",
+			"message":  bookTitle,
+			"progress": pct, "taskStatus": "IN_PROGRESS",
+		})
+		if imported && bookID > 0 {
+			if uBooks, err := s.Store.GetBook(ctx, bookID, 0); err == nil && uBooks != nil {
+				s.broadcastBookAdd(uBooks)
+			}
+		}
+	})
 	if err != nil {
 		_ = s.Store.UpdateTask(ctx, id, "FAILED", err.Error(), nil)
+		sendProgress(map[string]any{
+			"taskId": id, "taskType": "LIBRARY_SCAN", "message": err.Error(),
+			"progress": 100, "taskStatus": "FAILED",
+		})
 		return
 	}
-	msg := "imported=" + strconv.Itoa(res.Imported) + " errors=" + strconv.Itoa(res.Errors)
+	msg := "imported=" + strconv.Itoa(res.Imported) + " skipped=" + strconv.Itoa(res.Skipped) + " errors=" + strconv.Itoa(res.Errors)
 	prog := 100
 	_ = s.Store.UpdateTask(ctx, id, "COMPLETED", msg, &prog)
+	sendProgress(map[string]any{
+		"taskId": id, "taskType": "LIBRARY_SCAN", "message": msg,
+		"progress": 100, "taskStatus": "COMPLETED",
+	})
 }
 
 func (s *Server) listLibraryBooks(w http.ResponseWriter, r *http.Request) {
@@ -240,13 +287,22 @@ func (s *Server) listBooksFiltered(w http.ResponseWriter, r *http.Request, libra
 	page := queryInt(r, "page", 0)
 	size := queryInt(r, "size", queryInt(r, "pageSize", 0))
 	filter := s.magicFilter(r, u.ID)
-	if filter != "" {
+	restrictions, _ := s.Store.ListContentRestrictions(r.Context(), u.ID)
+	needAll := filter != "" || len(restrictions) > 0
+	if needAll {
 		books, _, err := s.Store.ListBooks(r.Context(), u.ID, libraryID, q, 0, 0, sort)
 		if err != nil {
 			storeErr(w, err)
 			return
 		}
-		books = rules.Filter(books, filter)
+		if filter != "" {
+			books = rules.Filter(books, filter)
+		}
+		books, err = s.filterBooksForUser(r.Context(), u.ID, books)
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
 		total := len(books)
 		if size > 0 {
 			start := page * size
@@ -299,6 +355,11 @@ func (s *Server) batchBooks(w http.ResponseWriter, r *http.Request) {
 			out = append(out, *b)
 		}
 	}
+	out, err := s.filterBooksForUser(r.Context(), u.ID, out)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
 	if out == nil {
 		out = []model.Book{}
 	}
@@ -318,6 +379,15 @@ func (s *Server) getBook(w http.ResponseWriter, r *http.Request) {
 	b, err := s.Store.GetBook(r.Context(), id, u.ID)
 	if err != nil {
 		storeErr(w, err)
+		return
+	}
+	okBook, err := s.bookAllowedForUser(r.Context(), u.ID, b)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	if !okBook {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	writeJSON(w, 200, b)
@@ -344,6 +414,9 @@ func (s *Server) deleteBooks(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.DeleteBooks(r.Context(), ids); err != nil {
 		storeErr(w, err)
 		return
+	}
+	if s.Hub != nil && len(ids) > 0 {
+		s.broadcastBooksRemove(ids)
 	}
 	writeJSON(w, 200, map[string]any{"deleted": len(ids)})
 }
@@ -575,7 +648,17 @@ func (s *Server) downloadBook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid bookId")
 		return
 	}
-	f, err := s.Store.GetPrimaryFile(r.Context(), id)
+	var f *model.BookFile
+	if raw := strings.TrimSpace(r.URL.Query().Get("fileId")); raw != "" {
+		fileID, perr := strconv.ParseInt(raw, 10, 64)
+		if perr != nil || fileID <= 0 {
+			writeErr(w, 400, "invalid fileId")
+			return
+		}
+		f, err = s.Store.GetBookFile(r.Context(), id, fileID)
+	} else {
+		f, err = s.Store.GetPrimaryFile(r.Context(), id)
+	}
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -632,6 +715,7 @@ func (s *Server) uploadCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.Store.SetCoverHash(r.Context(), id, hash)
+	s.broadcastCoverUpdate(id, hash)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -660,7 +744,21 @@ func (s *Server) coverFromURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.Store.SetCoverHash(r.Context(), id, hash)
+	s.broadcastCoverUpdate(id, hash)
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) broadcastCoverUpdate(bookID int64, coverUpdatedOn string) {
+	if s.Hub == nil {
+		return
+	}
+	payload := []map[string]any{{"id": bookID, "coverUpdatedOn": coverUpdatedOn}}
+	libID, err := s.Store.BookLibraryID(background(), bookID)
+	if err != nil {
+		s.Hub.BroadcastJSON("/user/queue/books-cover-update", payload)
+		return
+	}
+	s.broadcastLibraryJSON("/user/queue/books-cover-update", libID, payload)
 }
 
 func (s *Server) updateMetadata(w http.ResponseWriter, r *http.Request) {
@@ -668,22 +766,88 @@ func (s *Server) updateMetadata(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := pathInt64(r, "bookId")
-	var m model.BookMetadata
-	if err := readJSON(r, &m); err != nil {
+	var raw map[string]any
+	if err := readJSON(r, &raw); err != nil {
 		writeErr(w, 400, "Invalid request body")
 		return
 	}
-	if err := s.Store.UpdateMetadata(r.Context(), id, m); err != nil {
+	// Frontend sends MetadataUpdateWrapper {metadata, clearFlags}; also accept bare BookMetadata.
+	metaRaw := raw
+	clearRaw, _ := raw["clearFlags"].(map[string]any)
+	if nested, ok := raw["metadata"].(map[string]any); ok && nested != nil {
+		metaRaw = nested
+	}
+	bmeta, err := json.Marshal(metaRaw)
+	if err != nil {
+		writeErr(w, 400, "Invalid request body")
+		return
+	}
+	var incoming model.BookMetadata
+	if err := json.Unmarshal(bmeta, &incoming); err != nil {
+		writeErr(w, 400, "Invalid request body")
+		return
+	}
+	q := r.URL.Query()
+	opt := metaapply.Options{
+		Clear:           metaapply.ParseClearFlags(clearRaw),
+		ReplaceMode:     metaapply.ParseReplaceMode(q.Get("replaceMode")),
+		MergeCategories: q.Get("mergeCategories") == "true",
+		MergeMoods:      q.Get("mergeMoods") == "true",
+		MergeTags:       q.Get("mergeTags") == "true",
+	}
+	u, _ := currentUser(r)
+	curBook, err := s.Store.GetBook(r.Context(), id, u.ID)
+	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	u, _ := currentUser(r)
+	current := model.BookMetadata{BookID: id}
+	if curBook.Metadata != nil {
+		current = *curBook.Metadata
+		current.BookID = id
+	}
+	locks := metaapply.Locks{}
+	if title, authors, categories, tags, cover, language, pageCount, seriesName, seriesNumber, subtitle, publisher, publishedDate, description, lerr := s.Store.MetadataLocks(r.Context(), id); lerr == nil {
+		locks = metaapply.Locks{
+			Title: title, Authors: authors, Categories: categories, Tags: tags, Cover: cover,
+			Language: language, PageCount: pageCount, SeriesName: seriesName, SeriesNumber: seriesNumber,
+			Subtitle: subtitle, Publisher: publisher, PublishedDate: publishedDate, Description: description,
+		}
+	}
+	// Authors list: when JSON had authors key (including []), metaRaw contains it.
+	if _, has := metaRaw["authors"]; !has {
+		incoming.Authors = nil
+	}
+	if _, has := metaRaw["categories"]; !has {
+		incoming.Categories = nil
+	}
+	if _, has := metaRaw["tags"]; !has {
+		incoming.Tags = nil
+	}
+	if _, has := metaRaw["moods"]; !has {
+		incoming.Moods = nil
+	}
+	applied := metaapply.Apply(current, incoming, locks, opt)
+	applied.BookID = id
+	if err := s.Store.ReplaceMetadata(r.Context(), id, applied, true); err != nil {
+		storeErr(w, err)
+		return
+	}
+	s.persistMetadataToDisk(r.Context(), id, applied)
 	b, err := s.Store.GetBook(r.Context(), id, u.ID)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, b)
+	if s.Hub != nil {
+		s.broadcastBookUpdate(b)
+	}
+	if b.Metadata != nil {
+		b.Metadata.BookID = id
+		writeJSON(w, 200, b.Metadata)
+		return
+	}
+	writeJSON(w, 200, applied)
 }
 
 func (s *Server) fetchMetadata(w http.ResponseWriter, r *http.Request) {
@@ -733,7 +897,15 @@ func (s *Server) refreshMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = readJSON(r, &body)
 	updated := 0
-	for _, id := range body.BookIDs {
+	total := len(body.BookIDs)
+	taskID := fmt.Sprintf("metadata-refresh-%d", time.Now().UnixNano())
+	actor, _ := currentUser(r)
+	if s.Hub != nil && actor.ID != 0 {
+		s.Hub.SendJSONToUser(actor.ID, "/user/queue/book-metadata-batch-progress", map[string]any{
+			"taskId": taskID, "completed": 0, "total": total, "message": "Starting", "status": "IN_PROGRESS", "review": false,
+		})
+	}
+	for i, id := range body.BookIDs {
 		b, err := s.Store.GetBook(r.Context(), id, 0)
 		if err != nil || b.Metadata == nil {
 			continue
@@ -744,17 +916,37 @@ func (s *Server) refreshMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		items, err := s.searchMetadata(r.Context(), b.Metadata.Title, author, firstNonEmpty(b.Metadata.Isbn13, b.Metadata.Isbn10), body.Provider)
 		if err != nil || len(items) == 0 {
+			if s.Hub != nil && actor.ID != 0 {
+				s.Hub.SendJSONToUser(actor.ID, "/user/queue/book-metadata-batch-progress", map[string]any{
+					"taskId": taskID, "completed": i + 1, "total": total, "message": "No match", "status": "IN_PROGRESS", "review": false,
+				})
+			}
 			continue
 		}
 		m := infoToMetadata(items[0])
 		if err := s.Store.UpdateMetadata(r.Context(), id, m); err == nil {
+			s.persistMetadataToDisk(r.Context(), id, m)
 			if len(items[0].Cover) > 0 {
 				if h, err := s.Layout.SaveCover(id, bytes.NewReader(items[0].Cover)); err == nil {
 					_ = s.Store.SetCoverHash(r.Context(), id, h)
+					s.broadcastCoverUpdate(id, h)
 				}
 			}
 			updated++
+			if nb, err := s.Store.GetBook(r.Context(), id, 0); err == nil {
+				s.broadcastBookUpdate(nb)
+			}
 		}
+		if s.Hub != nil && actor.ID != 0 {
+			s.Hub.SendJSONToUser(actor.ID, "/user/queue/book-metadata-batch-progress", map[string]any{
+				"taskId": taskID, "completed": i + 1, "total": total, "message": m.Title, "status": "IN_PROGRESS", "review": false,
+			})
+		}
+	}
+	if s.Hub != nil && actor.ID != 0 {
+		s.Hub.SendJSONToUser(actor.ID, "/user/queue/book-metadata-batch-progress", map[string]any{
+			"taskId": taskID, "completed": total, "total": total, "message": "Done", "status": "COMPLETED", "review": false,
+		})
 	}
 	writeJSON(w, 200, map[string]any{"updated": updated})
 }
@@ -819,3 +1011,101 @@ func firstNonEmpty(vals ...string) string {
 }
 
 func background() context.Context { return context.Background() }
+
+func (s *Server) broadcastLibraryJSON(destination string, libraryID int64, payload any) {
+	if s.Hub == nil {
+		return
+	}
+	users, err := s.Store.ListUsers(background())
+	if err != nil {
+		s.Hub.BroadcastJSON(destination, payload)
+		return
+	}
+	for _, u := range users {
+		if u == nil {
+			continue
+		}
+		if s.Store.UserCanAccessLibrary(background(), u.ID, libraryID, u.Permissions.Admin) {
+			s.Hub.SendJSONToUser(u.ID, destination, payload)
+		}
+	}
+}
+
+func (s *Server) broadcastBookUpdate(book *model.Book) {
+	if s.Hub == nil || book == nil {
+		return
+	}
+	s.broadcastLibraryJSON("/user/queue/book-update", book.LibraryID, book)
+	if book.Metadata != nil {
+		book.Metadata.BookID = book.ID
+		s.broadcastLibraryJSON("/user/queue/book-metadata-update", book.LibraryID, book.Metadata)
+	}
+}
+
+func (s *Server) broadcastBooksRemove(ids []int64) {
+	if s.Hub == nil || len(ids) == 0 {
+		return
+	}
+	libOf, err := s.Store.BookLibraryIDs(background(), ids)
+	if err != nil || len(libOf) == 0 {
+		s.Hub.BroadcastJSON("/user/queue/books-remove", ids)
+		return
+	}
+	users, err := s.Store.ListUsers(background())
+	if err != nil {
+		s.Hub.BroadcastJSON("/user/queue/books-remove", ids)
+		return
+	}
+	for _, u := range users {
+		if u == nil {
+			continue
+		}
+		visible := make([]int64, 0, len(ids))
+		for _, id := range ids {
+			libID := libOf[id]
+			if s.Store.UserCanAccessLibrary(background(), u.ID, libID, u.Permissions.Admin) {
+				visible = append(visible, id)
+			}
+		}
+		if len(visible) > 0 {
+			s.Hub.SendJSONToUser(u.ID, "/user/queue/books-remove", visible)
+		}
+	}
+}
+
+func (s *Server) broadcastBookAdd(book *model.Book) {
+	if s.Hub == nil || book == nil {
+		return
+	}
+	users, err := s.Store.ListUsers(background())
+	if err != nil {
+		s.Hub.BroadcastJSON("/user/queue/book-add", book)
+		return
+	}
+	for _, u := range users {
+		if u == nil {
+			continue
+		}
+		if s.Store.UserCanAccessLibrary(background(), u.ID, book.LibraryID, u.Permissions.Admin) {
+			s.Hub.SendJSONToUser(u.ID, "/user/queue/book-add", book)
+			s.Hub.SendJSONToUser(u.ID, "/user/queue/log", map[string]any{
+				"level": "INFO", "message": "Book added: " + book.Title,
+			})
+		}
+	}
+}
+
+func (s *Server) broadcastToPermissions(destination string, payload any, keys ...string) {
+	if s.Hub == nil {
+		return
+	}
+	users, err := s.Store.ListUsersWithPermissions(background(), keys...)
+	if err != nil || len(users) == 0 {
+		return
+	}
+	for _, u := range users {
+		if u != nil {
+			s.Hub.SendJSONToUser(u.ID, destination, payload)
+		}
+	}
+}
