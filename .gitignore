@@ -1,0 +1,18 @@
+# Binaries
+grimmory
+grimmory-go
+*.exe
+# Data / vendor
+data/
+books/
+bookdrop/
+web/dist/
+vendor/
+# Env / IDE
+.env
+.idea/
+.vscode/
+# OS / test
+.DS_Store
+coverage.out
+*.test
