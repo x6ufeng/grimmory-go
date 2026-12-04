@@ -1,0 +1,30 @@
+Grimmory Go
+Copyright (C) 2026 the Grimmory Go contributors
+
+This program is a from-scratch reimplementation in Go of Grimmory
+(https://github.com/grimmory-tools/grimmory), which itself is a
+community continuation of Booklore. It is licensed under the GNU
+Affero General Public License, version 3.
+
+Upstream Grimmory is licensed under AGPL-3.0. This rewrite preserves
+that license and is not affiliated with the Grimmory or Booklore
+projects. API request/response shapes, configuration variable names,
+and storage layout are intentionally compatible with upstream so an
+existing Angular frontend can be served alongside this server.
+
+The original NOTICE from Grimmory follows.
+
+--------------------------------------------------------------------
+
+Grimmory
+Copyright (C) 2025-2026 The Grimmory Authors
+
+This product includes software developed as part of the Grimmory
+project (https://github.com/grimmory-tools/grimmory).
+
+Grimmory is a community-driven, from-source rewrite of Booklore
+(https://github.com/booklore-app/booklore). It is not affiliated
+with, endorsed by, or maintained by the original Booklore authors.
+
+This product includes software originally developed as part of the
+Booklore project (https://github.com/booklore-app/booklore).
