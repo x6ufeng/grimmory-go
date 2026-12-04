@@ -1,0 +1,203 @@
+package httpapi
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/x6ufeng/grimmory-go/internal/comic"
+	"github.com/x6ufeng/grimmory-go/internal/epubread"
+	"github.com/x6ufeng/grimmory-go/internal/kepub"
+	"github.com/x6ufeng/grimmory-go/internal/model"
+)
+
+func (s *Server) kepubCachePath(bookID int64, fileHash, src string) string {
+	name := fmt.Sprintf("%d", bookID)
+	if fileHash != "" {
+		name += "-" + fileHash
+	} else {
+		name += "-" + filepath.Base(src)
+	}
+	return filepath.Join(s.Layout.DataDir, "kepub", name+".kepub.epub")
+}
+
+// ensureKepub converts an EPUB to KEPUB and caches it under the data dir.
+func (s *Server) ensureKepub(bookID int64, src string, fileHash string) (string, error) {
+	if kepub.AlreadyKepub(src) {
+		return src, nil
+	}
+	if !kepub.IsEPUB(src) {
+		return "", fmt.Errorf("KEPUB 转换只支持 EPUB 文件")
+	}
+	dst := s.kepubCachePath(bookID, fileHash, src)
+	if st, err := os.Stat(dst); err == nil {
+		if in, err2 := os.Stat(src); err2 == nil && !st.ModTime().Before(in.ModTime()) && st.Size() > 0 {
+			return dst, nil
+		}
+	}
+	if err := kepub.Convert(src, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+func (s *Server) downloadKepub(w http.ResponseWriter, r *http.Request) {
+	id, err := pathInt64(r, "bookId")
+	if err != nil {
+		writeErr(w, 400, "invalid bookId")
+		return
+	}
+	f, err := s.Store.GetPrimaryFile(r.Context(), id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	hash := ""
+	// FileHash may not be on the DTO; cache key still includes book id.
+	out, err := s.ensureKepub(id, f.FilePath, hash)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	name := strings.TrimSuffix(filepath.Base(f.FileName), filepath.Ext(f.FileName)) + ".kepub.epub"
+	w.Header().Set("Content-Type", "application/epub+zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	http.ServeFile(w, r, out)
+}
+
+func (s *Server) convertKepub(w http.ResponseWriter, r *http.Request) {
+	id, err := pathInt64(r, "bookId")
+	if err != nil {
+		writeErr(w, 400, "invalid bookId")
+		return
+	}
+	f, err := s.Store.GetPrimaryFile(r.Context(), id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	out, err := s.ensureKepub(id, f.FilePath, "")
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	st, _ := os.Stat(out)
+	size := int64(0)
+	if st != nil {
+		size = st.Size()
+	}
+	writeJSON(w, 200, map[string]any{
+		"bookId":   id,
+		"path":     out,
+		"size":     size,
+		"download": fmt.Sprintf("/api/v1/books/%d/kepub", id),
+	})
+}
+
+// koboDownload serves KEPUB for EPUB sources so Kobo devices get the
+// Kobo-optimized file; other formats are streamed as-is.
+func (s *Server) koboDownload(w http.ResponseWriter, r *http.Request) {
+	id, err := pathInt64(r, "bookId")
+	if err != nil {
+		writeErr(w, 400, "invalid bookId")
+		return
+	}
+	f, err := s.Store.GetPrimaryFile(r.Context(), id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	if kepub.IsEPUB(f.FilePath) && !kepub.AlreadyKepub(f.FilePath) {
+		out, err := s.ensureKepub(id, f.FilePath, "")
+		if err != nil {
+			// Fall back to the original EPUB rather than failing the device sync.
+			http.ServeFile(w, r, f.FilePath)
+			return
+		}
+		name := strings.TrimSuffix(filepath.Base(f.FileName), filepath.Ext(f.FileName)) + ".kepub.epub"
+		w.Header().Set("Content-Type", "application/epub+zip")
+		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+		http.ServeFile(w, r, out)
+		return
+	}
+	s.downloadBook(w, r)
+}
+
+func (s *Server) epubNav(w http.ResponseWriter, r *http.Request) {
+	id, _ := pathInt64(r, "bookId")
+	f, err := s.Store.GetPrimaryFile(r.Context(), id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	items, err := epubread.Contents(f.FilePath)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, items)
+}
+
+func (s *Server) epubPart(w http.ResponseWriter, r *http.Request) {
+	id, _ := pathInt64(r, "bookId")
+	inner := r.URL.Query().Get("path")
+	if inner == "" {
+		inner = pathParam(r, "path")
+	}
+	f, err := s.Store.GetPrimaryFile(r.Context(), id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	rc, ctype, err := epubread.OpenFile(f.FilePath, inner)
+	if err != nil {
+		if epubread.IsNotFound(err) {
+			http.NotFound(w, r)
+			return
+		}
+		writeErr(w, 400, err.Error())
+		return
+	}
+	defer rc.Close()
+	if ctype != "" {
+		w.Header().Set("Content-Type", ctype)
+	}
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	if strings.Contains(ctype, "html") || strings.Contains(ctype, "xml") || strings.Contains(ctype, "css") {
+		body, err := io.ReadAll(rc)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		tok := bearerToken(r)
+		prefix := fmt.Sprintf("/api/v1/epub/%d/file", id)
+		if strings.Contains(ctype, "css") {
+			body = []byte(epubread.RewriteCSS(string(body), inner, prefix, tok))
+		} else {
+			body = []byte(epubread.RewriteHTML(string(body), inner, prefix, tok))
+		}
+		_, _ = w.Write(body)
+		return
+	}
+	_, _ = io.Copy(w, rc)
+}
+
+func (s *Server) cbxCount(w http.ResponseWriter, r *http.Request) {
+	id, _ := pathInt64(r, "bookId")
+	f, err := s.Store.GetPrimaryFile(r.Context(), id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	n, err := comic.Count(f.FilePath)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"pages": n})
+}
+
+var _ = model.Book{}

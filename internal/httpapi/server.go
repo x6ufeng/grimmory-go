@@ -1,0 +1,324 @@
+package httpapi
+
+import (
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/cors"
+
+	"github.com/x6ufeng/grimmory-go/internal/config"
+	"github.com/x6ufeng/grimmory-go/internal/storage"
+	"github.com/x6ufeng/grimmory-go/internal/store"
+	"github.com/x6ufeng/grimmory-go/internal/webui"
+)
+
+// Server is the HTTP API and (optional) static frontend host.
+type Server struct {
+	Cfg    config.Config
+	Store  *store.Store
+	Layout storage.Layout
+	Secret string
+
+	scanMu sync.Mutex
+}
+
+func (s *Server) Handler() http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
+	r.Use(middleware.RealIP)
+	r.Use(middleware.Recoverer)
+	r.Use(s.cors())
+
+	// Public
+	r.Get("/api/v1/healthcheck", s.health)
+	r.Get("/api/v1/version", s.version)
+	r.Get("/api/v1/version/changelog", s.changelog)
+	r.Get("/api/v1/public-settings", s.publicSettings)
+	r.Get("/api/v1/setup/status", s.setupStatus)
+	r.Post("/api/v1/setup", s.setup)
+	r.Post("/api/v1/auth/login", s.login)
+	r.Post("/api/v1/auth/refresh", s.refresh)
+	r.Get("/api/v1/auth/remote", s.loginRemote)
+	r.Get("/api/v1/auth/oidc/state", s.oidcState)
+	r.Get("/api/v1/auth/oidc/redirect", s.oidcRedirect)
+	r.Post("/api/v1/auth/oidc/callback", s.oidcCallback)
+	r.Post("/api/v1/auth/oidc/mobile/callback", s.oidcMobileCallback)
+
+	// OPDS (basic auth or JWT)
+	r.Group(func(r chi.Router) {
+		r.Use(s.opdsAuth)
+		r.Get("/api/v1/opds", s.opdsRoot)
+		r.Get("/api/v1/opds/search.opds", s.opdsSearchDesc)
+		r.Get("/api/v2/opds", s.opdsRoot)
+		r.Get("/api/v2/opds/search.opds", s.opdsSearchDesc)
+		r.Get("/api/v1/opds/catalog", s.opdsCatalog)
+		r.Get("/api/v2/opds/catalog", s.opdsCatalog)
+		r.Get("/api/v1/opds/books/{bookId}/download", s.downloadBook)
+		r.Get("/api/v2/opds/books/{bookId}/download", s.downloadBook)
+	})
+
+	// KOReader
+	r.Group(func(r chi.Router) {
+		r.Use(s.koreaderAuth)
+		r.Get("/api/koreader/users/auth", s.koreaderAuthCheck)
+		r.Put("/api/koreader/syncs/progress", s.koreaderPutProgress)
+		r.Get("/api/koreader/syncs/progress/{bookHash}", s.koreaderGetProgress)
+	})
+	r.Post("/api/koreader/users/create", s.koreaderCreateUser)
+
+	// Kobo
+	r.Route("/api/kobo/{token}", func(r chi.Router) {
+		r.Use(s.koboAuth)
+		r.Get("/", s.koboInit)
+		r.Get("/v1/initialization", s.koboInit)
+		r.Get("/v1/library/sync", s.koboSync)
+		r.Get("/v1/library/{bookId}/metadata", s.koboMetadata)
+		r.Get("/v1/library/{bookId}/state", s.koboGetState)
+		r.Put("/v1/library/{bookId}/state", s.koboPutState)
+		r.Get("/v1/library/{bookId}/download", s.koboDownload)
+		r.Get("/v1/books/{bookId}/download", s.koboDownload)
+		r.Post("/v1/auth/device", s.koboDeviceAuth)
+		r.Get("/v1/user/profile", s.koboProfile)
+	})
+
+	// Authenticated API
+	r.Group(func(r chi.Router) {
+		r.Use(s.jwtAuth)
+		r.Post("/api/v1/auth/logout", s.logout)
+		r.Post("/api/v1/auth/register", s.register)
+
+		r.Get("/api/v1/users/me", s.usersMe)
+		r.Get("/api/v1/app/users/me", s.usersMe)
+		r.Get("/api/v1/users", s.listUsers)
+		r.Get("/api/v1/users/{id}", s.getUser)
+		r.Put("/api/v1/users/{id}", s.updateUser)
+		r.Put("/api/v1/users/{id}/profile", s.updateProfile)
+		r.Delete("/api/v1/users/{id}", s.deleteUser)
+		r.Put("/api/v1/users/change-password", s.changePassword)
+		r.Put("/api/v1/users/change-user-password", s.changeUserPassword)
+		r.Put("/api/v1/users/{id}/settings", s.putUserSettings)
+
+		r.Get("/api/v1/libraries", s.listLibraries)
+		r.Post("/api/v1/libraries", s.createLibrary)
+		r.Get("/api/v1/libraries/health", s.libraryHealth)
+		r.Post("/api/v1/libraries/scan", s.scanAllLibraries)
+		r.Get("/api/v1/libraries/{libraryId}", s.getLibrary)
+		r.Put("/api/v1/libraries/{libraryId}", s.updateLibrary)
+		r.Delete("/api/v1/libraries/{libraryId}", s.deleteLibrary)
+		r.Get("/api/v1/libraries/{libraryId}/book", s.listLibraryBooks)
+		r.Get("/api/v1/libraries/{libraryId}/book/{bookId}", s.getBook)
+		r.Put("/api/v1/libraries/{libraryId}/refresh", s.rescanLibrary)
+		r.Patch("/api/v1/libraries/{libraryId}/file-naming-pattern", s.setNamingPattern)
+		r.Get("/api/v1/libraries/{libraryId}/format-counts", s.formatCounts)
+
+		r.Get("/api/v1/books", s.listBooks)
+		r.Get("/api/v1/books/page", s.pageBooks)
+		r.Get("/api/v1/books/ids", s.bookIDs)
+		r.Get("/api/v1/books/batch", s.batchBooks)
+		r.Get("/api/v1/books/{bookId}", s.getBook)
+		r.Delete("/api/v1/books", s.deleteBooks)
+		r.Get("/api/v1/books/{bookId}/download", s.downloadBook)
+		r.Get("/api/v1/books/{bookId}/content", s.downloadBook)
+		r.Post("/api/v1/books/progress", s.putProgress)
+		r.Post("/api/v1/books/status", s.putReadStatus)
+		r.Post("/api/v1/books/reset-progress", s.resetProgress)
+		r.Put("/api/v1/books/personal-rating", s.putRating)
+		r.Post("/api/v1/books/reset-personal-rating", s.resetRating)
+		r.Post("/api/v1/books/shelves", s.assignShelves)
+
+		r.Get("/api/v1/app/books", s.listBooks)
+		r.Get("/api/v1/app/books/search", s.listBooks)
+		r.Get("/api/v1/app/books/{bookId}", s.getBook)
+		r.Get("/api/v1/app/books/{bookId}/progress", s.getProgress)
+		r.Put("/api/v1/app/books/{bookId}/progress", s.putProgressForBook)
+		r.Get("/api/v1/app/books/continue-reading", s.continueReading)
+		r.Get("/api/v1/app/books/recently-added", s.recentlyAdded)
+		r.Put("/api/v1/app/books/{bookId}/status", s.putReadStatusOne)
+		r.Put("/api/v1/app/books/{bookId}/rating", s.putRatingOne)
+
+		r.Get("/api/v1/media/book/{bookId}/cover", s.serveCover)
+		r.Get("/api/v1/media/book/{bookId}/thumbnail", s.serveThumbnail)
+		r.Post("/api/v1/books/{bookId}/metadata/cover/upload", s.uploadCover)
+		r.Post("/api/v1/books/{bookId}/metadata/cover/from-url", s.coverFromURL)
+
+		r.Get("/api/v1/shelves", s.listShelves)
+		r.Post("/api/v1/shelves", s.createShelf)
+		r.Get("/api/v1/shelves/{shelfId}", s.getShelf)
+		r.Put("/api/v1/shelves/{shelfId}", s.updateShelf)
+		r.Delete("/api/v1/shelves/{shelfId}", s.deleteShelf)
+		r.Get("/api/v1/shelves/{shelfId}/books", s.shelfBooks)
+
+		r.Get("/api/magic-shelves", s.listMagicShelves)
+		r.Post("/api/magic-shelves", s.saveMagicShelf)
+		r.Get("/api/magic-shelves/{id}", s.getMagicShelf)
+		r.Delete("/api/magic-shelves/{id}", s.deleteMagicShelf)
+
+		r.Get("/api/v1/authors", s.listAuthors)
+		r.Get("/api/v1/series", s.listSeries)
+		r.Get("/api/v1/tags", s.listTags)
+		r.Get("/api/v1/categories", s.listCategories)
+
+		r.Get("/api/v1/settings", s.getSettings)
+		r.Put("/api/v1/settings", s.putSettings)
+
+		r.Get("/api/v1/bookdrop/files", s.listBookdrop)
+		r.Get("/api/v1/bookdrop/notifications", s.bookdropNotify)
+		r.Post("/api/v1/bookdrop/finalize", s.finalizeBookdrop)
+		r.Delete("/api/v1/bookdrop/files/{id}", s.deleteBookdropFile)
+		r.Get("/api/v1/media/bookdrop/{bookdropId}/cover", s.bookdropCover)
+
+		r.Post("/api/v1/metadata/fetch", s.fetchMetadata)
+		r.Put("/api/v1/books/{bookId}/metadata", s.updateMetadata)
+		r.Post("/api/v1/metadata/refresh", s.refreshMetadata)
+
+		r.Get("/api/v1/annotations", s.listAnnotations)
+		r.Post("/api/v1/annotations", s.createAnnotation)
+		r.Put("/api/v1/annotations/{id}", s.updateAnnotation)
+		r.Delete("/api/v1/annotations/{id}", s.deleteAnnotation)
+
+		r.Get("/api/v1/tasks", s.listTasks)
+		r.Post("/api/v1/tasks", s.createTask)
+
+		r.Get("/api/v1/kobo/settings", s.koboSettings)
+		r.Get("/api/v1/koreader/user", s.koreaderUserInfo)
+		r.Get("/api/v1/koreader-users/me", s.koreaderUserInfo)
+
+		r.Get("/api/v1/email/providers", s.listEmailProviders)
+		r.Post("/api/v1/email/providers", s.saveEmailProvider)
+		r.Put("/api/v1/email/providers/{id}", s.saveEmailProvider)
+		r.Delete("/api/v1/email/providers/{id}", s.deleteEmailProvider)
+		r.Get("/api/v1/email/recipients", s.listEmailRecipients)
+		r.Post("/api/v1/email/recipients", s.saveEmailRecipient)
+		r.Put("/api/v1/email/recipients/{id}", s.saveEmailRecipient)
+		r.Delete("/api/v1/email/recipients/{id}", s.deleteEmailRecipient)
+		r.Post("/api/v1/email/send", s.sendBookEmail)
+		r.Post("/api/v1/email/book", s.sendBookEmail)
+		r.Post("/api/v1/email/book/{bookId}", s.sendBookEmail)
+
+		r.Post("/api/v1/files/upload", s.uploadFiles)
+
+		// Reader streaming (JWT also accepted as ?token=)
+		r.Get("/api/v1/epub/{bookId}/file", s.downloadBook)
+		r.Get("/api/v1/epub/{bookId}/file/*", s.downloadBook)
+		r.Get("/api/v1/pdf/{bookId}/file", s.downloadBook)
+		r.Get("/api/v1/cbx/{bookId}/pages/{pageNumber}", s.cbxPage)
+		r.Get("/api/v1/media/book/{bookId}/cbx/pages/{pageNumber}", s.cbxPage)
+		r.Get("/api/v1/cbx/{bookId}/pages", s.cbxCount)
+		r.Get("/api/v1/audiobooks/{bookId}/chapters", s.audiobookChapters)
+		r.Get("/api/v1/media/book/{bookId}/audio", s.streamAudiobook)
+		r.Get("/api/v1/audiobooks/{bookId}/file", s.streamAudiobook)
+		r.Get("/api/v1/books/{bookId}/kepub", s.downloadKepub)
+		r.Post("/api/v1/books/{bookId}/kepub", s.convertKepub)
+		r.Get("/api/v1/epub/{bookId}/nav", s.epubNav)
+		r.Get("/api/v1/epub/{bookId}/file", s.epubPart)
+	})
+
+	if s.Cfg.APIDocsEnabled {
+		r.Get("/api/docs", s.apiDocs)
+		r.Get("/api/openapi.json", s.openapi)
+	}
+
+	s.mountFrontend(r)
+	return r
+}
+
+func (s *Server) cors() func(http.Handler) http.Handler {
+	origins := s.Cfg.AllowedOrigins
+	if len(origins) == 0 || (len(origins) == 1 && origins[0] == "*") {
+		origins = []string{"*"}
+	}
+	return cors.Handler(cors.Options{
+		AllowedOrigins:   origins,
+		AllowedMethods:   []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowedHeaders:   []string{"Authorization", "Cache-Control", "Content-Type", "Range", "If-None-Match", "If-Modified-Since", "Origin", "X-Kobo-SyncToken", "x-kobo-synctoken", "x-auth-user", "x-auth-key"},
+		ExposedHeaders:   []string{"Content-Disposition", "Accept-Ranges", "Content-Range", "Content-Length", "ETag", "Date", "Last-Modified", "X-Kobo-SyncToken"},
+		AllowCredentials: true,
+	})
+}
+
+func (s *Server) mountFrontend(r chi.Router) {
+	webDir := s.Cfg.WebDir
+	index := filepath.Join(webDir, "index.html")
+	if _, err := os.Stat(index); err != nil {
+		// Serve the embedded Chinese UI when no Angular build is present.
+		r.Handle("/*", webui.Handler())
+		return
+	}
+	root := http.Dir(webDir)
+	fileServer := http.FileServer(root)
+	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/api/") || strings.HasPrefix(req.URL.Path, "/komga/") {
+			http.NotFound(w, req)
+			return
+		}
+		p := strings.TrimPrefix(req.URL.Path, "/")
+		if p != "" {
+			if f, err := root.Open(p); err == nil {
+				stat, _ := f.(fs.File).Stat()
+				if stat != nil && !stat.IsDir() {
+					f.Close()
+					fileServer.ServeHTTP(w, req)
+					return
+				}
+				if f != nil {
+					if c, ok := f.(io.Closer); ok {
+						c.Close()
+					}
+				}
+			}
+		}
+		http.ServeFile(w, req, index)
+	})
+}
+
+func (s *Server) placeholderIndex(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Grimmory Go</title>
+<style>body{font-family:system-ui,sans-serif;max-width:42rem;margin:4rem auto;padding:0 1.25rem;line-height:1.5;color:#1b1b1b}
+code{background:#f3f3f3;padding:.1rem .3rem;border-radius:4px}</style></head>
+<body>
+<h1>Grimmory Go</h1>
+<p>The Go library server is running. Point the original Angular frontend at this origin, or drop a production build into <code>web/dist</code> and restart.</p>
+<ul>
+<li><a href="/api/v1/healthcheck">Healthcheck</a></li>
+<li>First-run setup: <code>POST /api/v1/setup</code></li>
+<li>Sign in: <code>POST /api/v1/auth/login</code></li>
+</ul>
+</body></html>`)
+}
+
+func (s *Server) apiDocs(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = io.WriteString(w, `<!DOCTYPE html><html><body><p>See <a href="/api/openapi.json">/api/openapi.json</a> for a brief description of this Go API.</p></body></html>`)
+}
+
+func (s *Server) openapi(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{
+		"openapi": "3.0.3",
+		"info": map[string]any{
+			"title":   "Grimmory Go",
+			"version": s.Cfg.Version,
+			"description": "Go reimplementation of the Grimmory self-hosted library server. " +
+				"Core routes under /api/v1 are shaped to work with the upstream Angular client where practical.",
+		},
+	})
+}
+
+func (s *Server) logErr(op string, err error) {
+	if err != nil {
+		slog.Error(op, "err", err)
+	}
+}
