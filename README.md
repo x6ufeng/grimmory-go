@@ -6,7 +6,7 @@
 
 前端是移植自上游的 Angular 应用，并按书库阅读场景做了视觉调整（默认主题为墨水色与亚麻纸色，可选浅色 / 深色）。界面默认简体中文，设置里可切换繁體中文和其他语言。功能包括书库浏览、内置阅读器、元数据检索、Kobo / KOReader / Kindle 发书和 OPDS。
 
-Docker 镜像会在构建阶段编译该前端，并放到容器内的 `/app/web/dist`（`WEB_DIR`）。用 Dockge 或 `docker compose up --build` 重建即可，不必在服务器上单独编译前端。若 `WEB_DIR` 里没有 `index.html`，仍会回退到内置的简易界面。
+Docker 镜像会在构建阶段编译该前端，并放到容器内的 `/app/web/dist`（`WEB_DIR`）。推送到 `main` 后会发布到 GHCR，也可在 Dockge 里从源码重建。若 `WEB_DIR` 里没有 `index.html`，仍会回退到内置的简易界面。
 
 ---
 
@@ -61,23 +61,29 @@ curl -s -X POST http://127.0.0.1:6060/api/v1/auth/login \
 
 ### Docker / Dockge
 
+预构建镜像在推送到 `main` 后发布到 GHCR：
+
+- `ghcr.io/x6ufeng/grimmory-go:latest`
+- `ghcr.io/x6ufeng/grimmory-go/kobo-fetcher:latest`
+
+默认 `compose.yaml`（与 `docker-compose.yml` 内容相同）把主机端口 **6061** 映射到容器 6060（可用环境变量 `GRIMMORY_PORT` 覆盖），容器名是 `grimmory-go` 和 `kobo-fetcher-go`，避免和仍占用 6060、容器名为 `grimmory` 的 Java 版冲突。kobo-fetcher 默认启动，时区默认 `Asia/Taipei`。镜像是多阶段构建：先编译 Angular 前端，再编译 Go 服务，最后把前端产物复制到 `/app/web/dist`。不必在宿主机跑 `pnpm build`。
+
+在 Dockge 里更新已有栈：
+
 ```bash
-docker compose up --build
+cd /opt/stacks/grimmory-go
+git pull
 ```
 
-镜像是多阶段构建：先编译 Angular 前端，再编译 Go 服务，最后把前端产物复制到 `/app/web/dist`。在 Dockge 里打开对应栈，点「重新部署」或「更新」并允许重新 build 即可，不必先在宿主机跑 `pnpm build`。
+然后在 Dockge 里拉取 GHCR 镜像并重新部署。`compose.yaml` 里保留了 `build:`，拉取失败时仍可允许本地 rebuild。完成后打开 `http://服务器地址:6061`。第一次启动会要求创建管理员。
 
-若要和仍占 6060 的原版 Grimmory 并存，把端口写成 `"6061:6060"`（容器内仍听 6060）。然后打开 `http://服务器地址:6061`。
+若仓库或 GHCR 包仍是私有的，先在服务器上执行 `docker login ghcr.io`（GitHub 用户名 + 具有 `read:packages` 的 PAT），或在 GitHub Packages 里把这两个包改为 Public。
 
 卷：`./data`（含 SQLite、封面、KEPUB 缓存）、`./books`、`./bookdrop`。镜像内路径为 `/app/data`、`/books`、`/bookdrop`。把主机上的书挂到 `./books`，再在网页设置里把资料库路径写成 `/books`。容器以 `1000:1000` 运行，这三个目录需要对该 UID 可写。
 
 #### Kobo Store 元数据
 
-kobo.com 按 TLS 指纹拦截普通客户端，页面抓取需走 **kobo-fetcher** 边车（Python + curl_cffi，模拟 Safari）。解析在 Go 里完成。封面由本服务从 `cdn.kobo.com` 下载。
-
-```bash
-KOBO_FETCHER_URL=http://kobo-fetcher:8191 docker compose --profile kobo up --build
-```
+kobo.com 按 TLS 指纹拦截普通客户端，页面抓取需走 **kobo-fetcher** 边车（Python + curl_cffi，模拟 Safari）。解析在 Go 里完成。封面由本服务从 `cdn.kobo.com` 下载。compose 已默认设置 `KOBO_FETCHER_URL=http://kobo-fetcher:8191` 并启动边车。
 
 在设置里打开 Kobo 商店并选择分区（如 `tw/zh`）。若出口仍被拦，给边车设 `KOBO_PROXY`（`http://` 或 `socks5h://`）。若已有独立网络里的 Cloudflare WARP 或其它代理容器，把 `kobo-fetcher` 接到同一网络，不要让书库进程直连 kobo.com。
 
@@ -146,15 +152,23 @@ go build -o grimmory ./cmd/grimmory
 
 Open `http://127.0.0.1:6060`. The UI is Simplified Chinese by default, with a Traditional Chinese toggle in settings. First launch asks you to create an admin, then add a library path and scan.
 
-Docker / Dockge: `docker compose up --build` (or a Dockge stack rebuild) compiles the Angular app into `/app/web/dist`. No separate frontend build is required on the server. To run beside an existing Grimmory on port 6060, map `6061:6060`.
+Pre-built images are published to GHCR on push to `main`:
 
-For Kobo Store metadata (Cloudflare usually blocks a direct Go client):
+- `ghcr.io/x6ufeng/grimmory-go:latest`
+- `ghcr.io/x6ufeng/grimmory-go/kobo-fetcher:latest`
+
+Default `compose.yaml` maps host port **6061** to container 6060 (`GRIMMORY_PORT` overrides the host port), uses container names `grimmory-go` and `kobo-fetcher-go`, starts kobo-fetcher by default, and sets `TZ=Asia/Taipei`. To update a Dockge stack:
 
 ```bash
-KOBO_FETCHER_URL=http://kobo-fetcher:8191 docker compose --profile kobo up --build
+cd /opt/stacks/grimmory-go
+git pull
 ```
 
-If you already isolate egress through a WARP or other proxy container, attach `kobo-fetcher` to that network and set `KOBO_PROXY`. See the Chinese section above for environment variables.
+Then pull the GHCR images in Dockge and redeploy (or allow a local rebuild; `build:` contexts are kept). Open `http://server:6061`. First run creates an admin. Mount books at `./books` and set the library path to `/books` in settings.
+
+If the GHCR packages are private, `docker login ghcr.io` on the server (GitHub username + a PAT with `read:packages`), or make the packages Public.
+
+For Kobo Store metadata, compose already sets `KOBO_FETCHER_URL=http://kobo-fetcher:8191`. If you isolate egress through a WARP or other proxy container, attach `kobo-fetcher` to that network and set `KOBO_PROXY`. See the Chinese section above for environment variables.
 
 ### Features
 

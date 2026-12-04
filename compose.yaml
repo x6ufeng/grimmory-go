@@ -1,0 +1,55 @@
+# Grimmory Go — SQLite on a data volume. No database sidecar.
+#
+# Defaults for a Dockge deploy beside a live Java Grimmory stack:
+# host 6061 -> container 6060, container names *-go, kobo-fetcher always on.
+#
+# Images are published to GHCR on push to main. Keep `build:` so a stack
+# rebuild still works if a pull is not possible.
+#
+# If kobo.com is still blocked, set KOBO_PROXY (http://warp:40000 or
+# socks5h://warp:1080) and attach kobo-fetcher to that network. Do not
+# let the library process talk to kobo.com directly.
+
+services:
+  grimmory:
+    build: .
+    image: ghcr.io/x6ufeng/grimmory-go:latest
+    container_name: grimmory-go
+    environment:
+      - TZ=${TZ:-Asia/Taipei}
+      - APP_PATH_CONFIG=/app/data
+      - APP_BOOKDROP_FOLDER=/bookdrop
+      - WEB_DIR=/app/web/dist
+      - KOBO_FETCHER_URL=${KOBO_FETCHER_URL:-http://kobo-fetcher:8191}
+      - KOBO_STORE=${KOBO_STORE:-us/en}
+    ports:
+      - "${GRIMMORY_PORT:-6061}:6060"
+    volumes:
+      - ./data:/app/data
+      - ./books:/books
+      - ./bookdrop:/bookdrop
+    restart: unless-stopped
+    depends_on:
+      - kobo-fetcher
+
+  kobo-fetcher:
+    build:
+      context: ./deploy/kobo-fetcher
+    image: ghcr.io/x6ufeng/grimmory-go/kobo-fetcher:latest
+    container_name: kobo-fetcher-go
+    environment:
+      # Upstream proxy for kobo.com only, e.g. a WARP/socks container:
+      # KOBO_PROXY=http://warp:40000   or   socks5h://warp:1080
+      - KOBO_PROXY=${KOBO_PROXY:-}
+      - KOBO_IMPERSONATE=${KOBO_IMPERSONATE:-safari,safari_ios,safari17_0}
+      - KOBO_MIN_INTERVAL=${KOBO_MIN_INTERVAL:-1.0}
+    # Not published to the host; only Grimmory should call it.
+    restart: unless-stopped
+    # To use a WARP/proxy network:
+    # networks:
+    #   - default
+    #   - warp
+# networks:
+#   warp:
+#     external: true
+#     name: warp
