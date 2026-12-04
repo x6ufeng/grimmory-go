@@ -228,36 +228,6 @@ func (s *Server) listCategories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, items)
 }
 
-func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
-	settings, err := s.Store.ListAppSettings(r.Context())
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, s.enrichAppSettings(r.Context(), settings))
-}
-
-func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
-	u, ok := requireUser(w, r)
-	if !ok {
-		return
-	}
-	if !u.Permissions.Admin && !u.Permissions.CanManageGlobalPreferences {
-		writeErr(w, 403, "Forbidden")
-		return
-	}
-	var body map[string]any
-	if err := readJSON(r, &body); err != nil {
-		writeErr(w, 400, "Invalid request body")
-		return
-	}
-	if err := s.Store.PutAppSettings(r.Context(), body); err != nil {
-		storeErr(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func (s *Server) listBookdrop(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireBookdrop(w, r); !ok {
 		return

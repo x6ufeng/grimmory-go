@@ -65,6 +65,7 @@ describe('MetadataSearcherComponent', () => {
       lubimyczytac: {enabled: false},
       audible: {enabled: false, domain: 'com'},
       appleBooks: {enabled: false, country: ''},
+      kobo: {enabled: false, store: 'us/en'},
     },
   });
 

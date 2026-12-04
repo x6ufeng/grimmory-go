@@ -64,6 +64,12 @@ const providers = [
     labelKey: 'metadata.providers.appleBooks',
     hasOptions: true,
   },
+  {
+    id: 'Kobo',
+    settingsKey: 'kobo',
+    labelKey: 'metadata.providers.kobo',
+    hasOptions: true,
+  },
 ] as const;
 
 export type MetadataProviderId = typeof providers[number]['id'];

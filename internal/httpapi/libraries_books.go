@@ -275,51 +275,6 @@ func (s *Server) listBooksFiltered(w http.ResponseWriter, r *http.Request, libra
 	writeJSON(w, 200, books)
 }
 
-func (s *Server) pageBooks(w http.ResponseWriter, r *http.Request) {
-	u, ok := requireUser(w, r)
-	if !ok {
-		return
-	}
-	page := queryInt(r, "page", 0)
-	size := queryInt(r, "size", 50)
-	q := firstNonEmpty(r.URL.Query().Get("q"), r.URL.Query().Get("search"))
-	filter := s.magicFilter(r, u.ID)
-	if filter != "" {
-		books, _, err := s.Store.ListBooks(r.Context(), u.ID, queryInt64(r, "libraryId"), q, 0, 0, r.URL.Query().Get("sort"))
-		if err != nil {
-			storeErr(w, err)
-			return
-		}
-		books = rules.Filter(books, filter)
-		total := len(books)
-		start := page * size
-		if start > total {
-			start = total
-		}
-		end := start + size
-		if end > total {
-			end = total
-		}
-		writeJSON(w, 200, model.NewPage(books[start:end], total, page, size))
-		return
-	}
-	books, total, err := s.Store.ListBooks(r.Context(), u.ID, queryInt64(r, "libraryId"), q, page, size, r.URL.Query().Get("sort"))
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, model.NewPage(books, total, page, size))
-}
-
-func (s *Server) bookIDs(w http.ResponseWriter, r *http.Request) {
-	ids, err := s.Store.BookIDs(r.Context(), queryInt64(r, "libraryId"))
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, ids)
-}
-
 func (s *Server) batchBooks(w http.ResponseWriter, r *http.Request) {
 	u, ok := requireUser(w, r)
 	if !ok {

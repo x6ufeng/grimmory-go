@@ -78,10 +78,22 @@ describe('MetadataProviderSettingsComponent', () => {
     expect(getSavedProviderSettings().google.enabled).toBe(false);
   });
 
+  it('persists the Kobo Store toggle and region', () => {
+    component.enabled.Kobo = true;
+    component.selectedKoboStore = 'tw/zh';
+
+    component.saveSettings();
+
+    expect(getSavedProviderSettings().kobo).toEqual({
+      enabled: true,
+      store: 'tw/zh',
+    });
+  });
+
   function getSavedProviderSettings() {
     const payload = saveSettings.mock.calls[0][0] as {
       key: string;
-      newValue: {google: {enabled: boolean; language: string; apiKey: string}};
+      newValue: Record<string, {enabled: boolean} & Record<string, unknown>>;
     }[];
 
     expect(payload[0].key).toBe(AppSettingKey.METADATA_PROVIDER_SETTINGS);

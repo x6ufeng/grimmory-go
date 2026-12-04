@@ -148,6 +148,20 @@
                       </div>
                     }
                   }
+                  @case ('Kobo') {
+                    @if (enabled.Kobo) {
+                      <div class="setting-options">
+                        <div class="config-field">
+                          <span class="config-label">{{ t('region') }}</span>
+                          <p-select
+                            [options]="koboStores"
+                            [(ngModel)]="selectedKoboStore"
+                            [placeholder]="t('selectCountry')"
+                            class="config-select" />
+                        </div>
+                      </div>
+                    }
+                  }
                 }
               </div>
             }

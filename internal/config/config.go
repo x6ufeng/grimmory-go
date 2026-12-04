@@ -41,6 +41,10 @@ type Config struct {
 	// attempted, which Cloudflare usually rejects with 403.
 	KoboFetcherURL string
 	KoboStore      string
+
+	// DiskType is LOCAL for bind-mounted library folders, or NETWORK
+	// when the library lives on a remote/shared volume (DISK_TYPE=NETWORK).
+	DiskType string
 }
 
 // RemoteAuth is optional header-based SSO (e.g. Authelia, Authentik).
@@ -97,6 +101,7 @@ func Load() (Config, error) {
 		},
 		KoboFetcherURL: env("KOBO_FETCHER_URL", ""),
 		KoboStore:      env("KOBO_STORE", "us/en"),
+		DiskType:       diskType(),
 	}
 
 	origins := env("ALLOWED_ORIGINS", "*")
@@ -146,6 +151,14 @@ func envInt(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func diskType() string {
+	v := strings.ToUpper(strings.TrimSpace(env("DISK_TYPE", "LOCAL")))
+	if v == "NETWORK" || v == "REMOTE" || v == "S3" {
+		return v
+	}
+	return "LOCAL"
 }
 
 // Timeout is the default timeout for outbound HTTP clients.

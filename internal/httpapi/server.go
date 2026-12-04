@@ -124,6 +124,8 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/api/v1/books/page", s.pageBooks)
 		r.Get("/api/v1/books/ids", s.bookIDs)
 		r.Get("/api/v1/books/batch", s.batchBooks)
+		r.Get("/api/v1/books/facets", s.bookFacetIndex)
+		r.Get("/api/v1/books/facets/{key}", s.bookFacetPage)
 		r.Get("/api/v1/books/{bookId}", s.getBook)
 		r.Delete("/api/v1/books", s.deleteBooks)
 		r.Get("/api/v1/books/{bookId}/download", s.downloadBook)
@@ -169,6 +171,11 @@ func (s *Server) Handler() http.Handler {
 
 		r.Get("/api/v1/settings", s.getSettings)
 		r.Put("/api/v1/settings", s.putSettings)
+
+		r.Get("/api/v1/custom-fonts", s.listCustomFonts)
+		r.Post("/api/v1/custom-fonts/upload", s.uploadCustomFont)
+		r.Delete("/api/v1/custom-fonts/{fontId}", s.deleteCustomFont)
+		r.Get("/api/v1/custom-fonts/{fontId}/file", s.serveCustomFont)
 
 		r.Get("/api/v1/bookdrop/files", s.listBookdrop)
 		r.Get("/api/v1/bookdrop/notifications", s.bookdropNotify)

@@ -110,6 +110,26 @@ export class MetadataProviderSettingsComponent {
 
   selectedAppleBooksCountry = 'US';
   selectedAudibleDomain = 'com';
+  selectedKoboStore = 'us/en';
+
+  koboStores = [
+    {label: 'United States (English)', value: 'us/en'},
+    {label: '台灣 Taiwan (中文)', value: 'tw/zh'},
+    {label: '香港 Hong Kong (中文)', value: 'hk/zh'},
+    {label: 'Hong Kong (English)', value: 'hk/en'},
+    {label: '日本 Japan (日本語)', value: 'jp/ja'},
+    {label: 'Singapore (English)', value: 'sg/en'},
+    {label: 'Canada (English)', value: 'ca/en'},
+    {label: 'Canada (Français)', value: 'ca/fr'},
+    {label: 'United Kingdom (English)', value: 'gb/en'},
+    {label: 'Australia (English)', value: 'au/en'},
+    {label: 'Deutschland (Deutsch)', value: 'de/de'},
+    {label: 'France (Français)', value: 'fr/fr'},
+    {label: 'Italia (Italiano)', value: 'it/it'},
+    {label: 'España (Español)', value: 'es/es'},
+    {label: 'Nederland (Nederlands)', value: 'nl/nl'},
+    {label: 'Brasil (Português)', value: 'br/pt'},
+  ];
 
   hardcoverToken: string = '';
   amazonCookie: string = '';
@@ -135,6 +155,7 @@ export class MetadataProviderSettingsComponent {
     this.ranobedbPreferRomaji = metadataProviderSettings?.ranobedb?.preferRomaji ?? false;
     this.selectedAudibleDomain = metadataProviderSettings?.audible?.domain ?? 'com';
     this.selectedAppleBooksCountry = metadataProviderSettings?.appleBooks?.country ?? 'US';
+    this.selectedKoboStore = metadataProviderSettings?.kobo?.store ?? 'us/en';
     for (const provider of this.catalog.providers()) {
       this.enabled[provider.id] = !!metadataProviderSettings?.[provider.settingsKey]?.enabled && !this.isToggleDisabled(provider.id);
     }
@@ -168,6 +189,7 @@ export class MetadataProviderSettingsComponent {
       Ranobedb: {preferRomaji: this.ranobedbPreferRomaji},
       Audible: {domain: this.selectedAudibleDomain},
       AppleBooks: {country: this.selectedAppleBooksCountry},
+      Kobo: {store: this.selectedKoboStore},
     };
     const payload = [
       {

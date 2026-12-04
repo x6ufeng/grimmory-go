@@ -535,3 +535,112 @@ func NewPage[T any](items []T, total, page, size int) Page[T] {
 		Empty:            len(items) == 0,
 	}
 }
+
+// BrowsePage is the Angular browse-page payload used by GET /api/v1/books/page.
+// This is not a Spring Data Page: the frontend maps response.links and response.page.
+type BrowsePage[T any] struct {
+	Content []T            `json:"content"`
+	Page    BrowsePageMeta `json:"page"`
+	Links   []BrowseLink   `json:"links"`
+}
+
+// BrowsePageMeta is the page window the Angular client reads from response.page.
+type BrowsePageMeta struct {
+	Number        int    `json:"number"`
+	Size          int    `json:"size"`
+	TotalElements int    `json:"totalElements"`
+	TotalPages    int    `json:"totalPages"`
+	Cursor        string `json:"cursor"`
+	TotalMembers  *int   `json:"totalMembers,omitempty"`
+}
+
+// BrowseLink is a HAL-style link. Rel may be a string or an array of strings.
+type BrowseLink struct {
+	Rel  any    `json:"rel"`
+	Href string `json:"href"`
+	Type string `json:"type,omitempty"`
+}
+
+// BrowseFacetResponse is the payload for /api/v1/books/facets and /facets/{key}.
+type BrowseFacetResponse struct {
+	Links  []BrowseLink       `json:"links"`
+	Facets []BrowseFacetGroup `json:"facets"`
+}
+
+// BrowseFacetGroup is one facet or sort group in a facet index/page response.
+type BrowseFacetGroup struct {
+	Metadata BrowseFacetMetadata `json:"metadata"`
+	Links    []BrowseFacetLink   `json:"links"`
+}
+
+// BrowseFacetMetadata describes a facet or sort group.
+type BrowseFacetMetadata struct {
+	Rel      string `json:"rel"`
+	Key      string `json:"key"`
+	HasItems *bool  `json:"hasItems,omitempty"`
+	Title    string `json:"title,omitempty"`
+}
+
+// BrowseFacetLink is a facet value or a templated range link.
+type BrowseFacetLink struct {
+	Rel        any               `json:"rel"`
+	Href       string            `json:"href"`
+	Type       string            `json:"type,omitempty"`
+	Templated  bool              `json:"templated,omitempty"`
+	Title      string            `json:"title,omitempty"`
+	Value      string            `json:"value,omitempty"`
+	Properties *BrowseFacetProps `json:"properties,omitempty"`
+}
+
+// BrowseFacetProps carries value counts or a numeric range.
+type BrowseFacetProps struct {
+	NumberOfItems int      `json:"numberOfItems,omitempty"`
+	Min           *float64 `json:"min,omitempty"`
+	Max           *float64 `json:"max,omitempty"`
+}
+
+// NewBrowsePage builds a browse-page payload the Angular mapper can parse.
+func NewBrowsePage[T any](items []T, total, offset, size int, cursor string, links []BrowseLink, totalMembers *int) BrowsePage[T] {
+	if items == nil {
+		items = []T{}
+	}
+	if links == nil {
+		links = []BrowseLink{}
+	}
+	if size <= 0 {
+		size = 60
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	number := 0
+	if size > 0 {
+		number = offset / size
+	}
+	pages := 0
+	if size > 0 && total > 0 {
+		pages = (total + size - 1) / size
+	}
+	return BrowsePage[T]{
+		Content: items,
+		Page: BrowsePageMeta{
+			Number:        number,
+			Size:          size,
+			TotalElements: total,
+			TotalPages:    pages,
+			Cursor:        cursor,
+			TotalMembers:  totalMembers,
+		},
+		Links: links,
+	}
+}
+
+// CustomFont is the Angular CustomFont payload for /api/v1/custom-fonts.
+type CustomFont struct {
+	ID               int64  `json:"id"`
+	FontName         string `json:"fontName"`
+	OriginalFileName string `json:"originalFileName"`
+	Format           string `json:"format"`
+	FileSize         int64  `json:"fileSize"`
+	UploadedAt       string `json:"uploadedAt"`
+}

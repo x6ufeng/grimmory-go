@@ -36,7 +36,7 @@ func (s *Server) magicFilter(r *http.Request, userID int64) string {
 
 func (s *Server) koboStore(ctx context.Context) string {
 	store := s.Cfg.KoboStore
-	settings, err := s.Store.ListAppSettings(ctx)
+	settings, err := s.loadAppSettings(ctx)
 	if err != nil {
 		return metadata.DefaultKoboStore
 	}
@@ -55,42 +55,4 @@ func (s *Server) koboStore(ctx context.Context) string {
 
 func (s *Server) searchMetadata(ctx context.Context, title, author, isbn, provider string) ([]metadata.Info, error) {
 	return metadata.SearchCtx(ctx, title, author, isbn, provider, s.koboStore(ctx))
-}
-
-func (s *Server) enrichAppSettings(ctx context.Context, settings map[string]any) map[string]any {
-	if settings == nil {
-		settings = map[string]any{}
-	}
-	mps, _ := settings["metadataProviderSettings"].(map[string]any)
-	if mps == nil {
-		mps = map[string]any{}
-	}
-	kobo, _ := mps["kobo"].(map[string]any)
-	if kobo == nil {
-		kobo = map[string]any{}
-	}
-	if _, ok := kobo["enabled"]; !ok {
-		kobo["enabled"] = s.Cfg.KoboFetcherURL != ""
-	}
-	if store, _ := kobo["store"].(string); store == "" {
-		if s.Cfg.KoboStore != "" {
-			kobo["store"] = s.Cfg.KoboStore
-		} else {
-			kobo["store"] = "us/en"
-		}
-	}
-	mps["kobo"] = kobo
-	if _, ok := mps["goodReads"]; !ok {
-		if _, ok2 := mps["goodreads"]; !ok2 {
-			mps["goodReads"] = map[string]any{"enabled": true}
-		}
-	}
-	if _, ok := mps["google"]; !ok {
-		mps["google"] = map[string]any{"enabled": true}
-	}
-	if _, ok := mps["openLibrary"]; !ok {
-		mps["openLibrary"] = map[string]any{"enabled": true}
-	}
-	settings["metadataProviderSettings"] = mps
-	return settings
 }

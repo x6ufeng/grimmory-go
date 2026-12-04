@@ -62,3 +62,18 @@ func TestEnvBool(t *testing.T) {
 		t.Fatal("expected false")
 	}
 }
+
+func TestDiskType(t *testing.T) {
+	t.Setenv("DISK_TYPE", "")
+	if got := diskType(); got != "LOCAL" {
+		t.Fatalf("default %q", got)
+	}
+	t.Setenv("DISK_TYPE", "network")
+	if got := diskType(); got != "NETWORK" {
+		t.Fatalf("network %q", got)
+	}
+	t.Setenv("DISK_TYPE", "LOCAL")
+	if got := diskType(); got != "LOCAL" {
+		t.Fatalf("local %q", got)
+	}
+}

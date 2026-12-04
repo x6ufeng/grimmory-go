@@ -53,6 +53,7 @@ export interface MetadataProviderSettings {
   lubimyczytac: Lubimyczytac;
   audible: Audible;
   appleBooks: AppleBooks;
+  kobo: Kobo;
 }
 
 export interface OpenLibrary {
@@ -106,6 +107,11 @@ export interface Audible {
 export interface AppleBooks {
   enabled: boolean;
   country: string;
+}
+
+export interface Kobo {
+  enabled: boolean;
+  store: string;
 }
 
 export interface FormatWriteSettings {
