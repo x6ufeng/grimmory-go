@@ -107,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 		r.Put("/api/v1/users/{id}/settings", s.putUserSettings)
 
 		r.Get("/api/v1/libraries", s.listLibraries)
+		r.Get("/api/v1/path", s.listFolders)
 		r.Post("/api/v1/libraries", s.createLibrary)
 		r.Get("/api/v1/libraries/health", s.libraryHealth)
 		r.Post("/api/v1/libraries/scan", s.scanAllLibraries)

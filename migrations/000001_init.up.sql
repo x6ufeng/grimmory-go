@@ -19,7 +19,7 @@ CREATE TABLE users (
     is_default_password INTEGER NOT NULL DEFAULT 0,
     name TEXT NOT NULL,
     email TEXT UNIQUE,
-    locale TEXT NOT NULL DEFAULT 'en',
+    locale TEXT NOT NULL DEFAULT 'zh',
     theme TEXT NOT NULL DEFAULT 'grimmory',
     theme_accent TEXT,
     theme_sync_enabled INTEGER NOT NULL DEFAULT 1,

@@ -88,8 +88,8 @@ func (s *Store) FindOrCreateOIDCUser(ctx context.Context, issuer, subject, email
 		return nil, err
 	}
 	_ = auth.MD5Hex
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO users (username, password_hash, is_default_password, name, email, provisioning_method, oidc_subject, oidc_issuer)
-		VALUES (?, ?, 0, ?, ?, 'OIDC', ?, ?)`, username, string(hash), name, emptyNil(email), subject, issuer)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO users (username, password_hash, is_default_password, name, email, locale, provisioning_method, oidc_subject, oidc_issuer)
+		VALUES (?, ?, 0, ?, ?, 'zh', 'OIDC', ?, ?)`, username, string(hash), name, emptyNil(email), subject, issuer)
 	if err != nil {
 		return nil, err
 	}

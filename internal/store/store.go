@@ -68,8 +68,8 @@ func (s *Store) CreateInitialAdmin(ctx context.Context, req model.InitialUserReq
 		return 0, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO users (username, password_hash, is_default_password, name, email, provisioning_method)
-		VALUES (?, ?, 0, ?, ?, 'LOCAL')`, req.Username, hash, req.Name, req.Email)
+	res, err := tx.ExecContext(ctx, `INSERT INTO users (username, password_hash, is_default_password, name, email, locale, provisioning_method)
+		VALUES (?, ?, 0, ?, ?, 'zh', 'LOCAL')`, req.Username, hash, req.Name, req.Email)
 	if err != nil {
 		if isDup(err) {
 			return 0, ErrConflict
@@ -93,8 +93,8 @@ func (s *Store) CreateUser(ctx context.Context, req model.UserCreateRequest, per
 		return 0, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO users (username, password_hash, is_default_password, name, email, provisioning_method)
-		VALUES (?, ?, 1, ?, ?, 'LOCAL')`, req.Username, hash, req.Name, req.Email)
+	res, err := tx.ExecContext(ctx, `INSERT INTO users (username, password_hash, is_default_password, name, email, locale, provisioning_method)
+		VALUES (?, ?, 1, ?, ?, 'zh', 'LOCAL')`, req.Username, hash, req.Name, req.Email)
 	if err != nil {
 		if isDup(err) {
 			return 0, ErrConflict

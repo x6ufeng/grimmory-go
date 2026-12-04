@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -200,5 +201,54 @@ func TestEmbeddedChineseFrontend(t *testing.T) {
 	}
 	if !bytes.Contains(rr.Body.Bytes(), []byte("简体中文")) || !bytes.Contains(rr.Body.Bytes(), []byte("繁體中文")) {
 		t.Fatal("i18n missing Chinese labels")
+	}
+}
+
+func TestListFolders(t *testing.T) {
+	s := testServer(t)
+	h := s.Handler()
+
+	body := `{"username":"admin","email":"a@example.com","name":"Admin","password":"password1"}`
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/v1/setup", bytes.NewBufferString(body)))
+	if rr.Code != 200 {
+		t.Fatalf("setup %d %s", rr.Code, rr.Body)
+	}
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"admin","password":"password1"}`)))
+	if rr.Code != 200 {
+		t.Fatalf("login %d %s", rr.Code, rr.Body)
+	}
+	var tok model.AccessTokenDto
+	if err := json.Unmarshal(rr.Body.Bytes(), &tok); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	child := filepath.Join(root, "books")
+	if err := os.Mkdir(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/path?path="+filepath.ToSlash(root), nil)
+	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != 200 {
+		t.Fatalf("path %d %s", rr.Code, rr.Body)
+	}
+	var folders []string
+	if err := json.Unmarshal(rr.Body.Bytes(), &folders); err != nil {
+		t.Fatal(err)
+	}
+	if len(folders) != 1 || folders[0] != child {
+		t.Fatalf("folders %v want %s", folders, child)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/path?path="+filepath.ToSlash(root), nil)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != 401 {
+		t.Fatalf("unauth want 401, got %d", rr.Code)
 	}
 }

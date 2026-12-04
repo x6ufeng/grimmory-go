@@ -1,4 +1,21 @@
 # syntax=docker/dockerfile:1
+
+# Angular production build is part of the image. A Dockge / compose rebuild
+# serves the UI from WEB_DIR (/app/web/dist) with no extra frontend step.
+FROM node:24-bookworm-slim AS frontend
+WORKDIR /frontend
+ENV CI=1 \
+    NG_CLI_ANALYTICS=false \
+    PNPM_HOME=/pnpm \
+    PATH="/pnpm:${PATH}"
+RUN corepack enable && corepack prepare pnpm@10.34.6 --activate
+COPY frontend/package.json frontend/pnpm-lock.yaml ./
+RUN --mount=type=cache,target=/pnpm/store \
+    pnpm config set store-dir /pnpm/store && \
+    pnpm install --frozen-lockfile
+COPY frontend/ ./
+RUN pnpm run build:prod
+
 FROM golang:1.23-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -11,8 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /out/grimmory /usr/local/bin/grimmory
-# Optional: copy a pre-built Angular frontend into web/dist at image-build time.
-COPY web /app/web
+COPY --from=frontend --chown=1000:1000 /frontend/dist/grimmory/browser /app/web/dist
 ENV APP_PATH_CONFIG=/app/data \
     APP_BOOKDROP_FOLDER=/bookdrop \
     WEB_DIR=/app/web/dist \

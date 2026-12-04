@@ -4,7 +4,9 @@
 
 默认数据库是 **SQLite**（WAL + FTS5），不需要 MariaDB。数据目录里一个文件即可运行。
 
-前端默认是内置的简体中文界面（可切换繁體），包含书库浏览、内置阅读器、元数据检索、Kobo / KOReader / Kindle 发书和 OPDS。若把上游 Angular 的生产构建放到 `web/dist/`，仍可覆盖内置界面。
+前端是移植自上游的 Angular 应用，并按书库阅读场景做了视觉调整（默认主题为墨水色与亚麻纸色，可选浅色 / 深色）。界面默认简体中文，设置里可切换繁體中文和其他语言。功能包括书库浏览、内置阅读器、元数据检索、Kobo / KOReader / Kindle 发书和 OPDS。
+
+Docker 镜像会在构建阶段编译该前端，并放到容器内的 `/app/web/dist`（`WEB_DIR`）。用 Dockge 或 `docker compose up --build` 重建即可，不必在服务器上单独编译前端。若 `WEB_DIR` 里没有 `index.html`，仍会回退到内置的简易界面。
 
 ---
 
@@ -57,13 +59,17 @@ curl -s -X POST http://127.0.0.1:6060/api/v1/auth/login \
 | `KOBO_STORE` | `us/en` | 默认 Kobo 商店路径（`tw/zh`、`jp/ja` 等）。设置页可覆盖 |
 | `KEPUBIFY_PATH` | 空 | 可选的 kepubify 可执行文件。不设时使用内置 Go 转换器 |
 
-### Docker
+### Docker / Dockge
 
 ```bash
 docker compose up --build
 ```
 
-卷：`./data`（含 SQLite、封面、KEPUB 缓存）、`./books`、`./bookdrop`。镜像内路径为 `/app/data`、`/books`、`/bookdrop`。把主机上的书挂到 `./books`，再在网页设置里把资料库路径写成 `/books`。
+镜像是多阶段构建：先编译 Angular 前端，再编译 Go 服务，最后把前端产物复制到 `/app/web/dist`。在 Dockge 里打开对应栈，点「重新部署」或「更新」并允许重新 build 即可，不必先在宿主机跑 `pnpm build`。
+
+若要和仍占 6060 的原版 Grimmory 并存，把端口写成 `"6061:6060"`（容器内仍听 6060）。然后打开 `http://服务器地址:6061`。
+
+卷：`./data`（含 SQLite、封面、KEPUB 缓存）、`./books`、`./bookdrop`。镜像内路径为 `/app/data`、`/books`、`/bookdrop`。把主机上的书挂到 `./books`，再在网页设置里把资料库路径写成 `/books`。容器以 `1000:1000` 运行，这三个目录需要对该 UID 可写。
 
 #### Kobo Store 元数据
 
@@ -125,7 +131,7 @@ KOBO_FETCHER_URL=http://kobo-fetcher:8191 docker compose --profile kobo up --bui
 
 ## English
 
-A Go reimplementation of the [Grimmory](https://github.com/grimmory-tools/grimmory) self-hosted library (a community continuation of Booklore), licensed under **AGPL-3.0**. Default storage is **SQLite** (WAL + FTS5). The same process serves the API and a built-in web UI.
+A Go reimplementation of the [Grimmory](https://github.com/grimmory-tools/grimmory) self-hosted library (a community continuation of Booklore), licensed under **AGPL-3.0**. Default storage is **SQLite** (WAL + FTS5). The same process serves the API and the ported Angular web UI (Simplified Chinese by default, with a Traditional Chinese option).
 
 ### Build and run
 
@@ -138,13 +144,9 @@ go build -o grimmory ./cmd/grimmory
 ./grimmory
 ```
 
-Open `http://127.0.0.1:6060`. The UI is Simplified Chinese by default, with a Traditional Chinese toggle. First launch asks you to create an admin, then add a library path and scan. Dropping an upstream Angular build into `web/dist/` still overrides the built-in UI.
+Open `http://127.0.0.1:6060`. The UI is Simplified Chinese by default, with a Traditional Chinese toggle in settings. First launch asks you to create an admin, then add a library path and scan.
 
-Docker:
-
-```bash
-docker compose up --build
-```
+Docker / Dockge: `docker compose up --build` (or a Dockge stack rebuild) compiles the Angular app into `/app/web/dist`. No separate frontend build is required on the server. To run beside an existing Grimmory on port 6060, map `6061:6060`.
 
 For Kobo Store metadata (Cloudflare usually blocks a direct Go client):
 
