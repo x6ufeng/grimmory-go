@@ -185,6 +185,7 @@ func importFileID(ctx context.Context, st *store.Store, layout storage.Layout, l
 		}
 		return 0, false, "", err
 	}
+	_ = st.AutoAddBookToKoboShelves(ctx, id)
 	if len(info.Cover) > 0 {
 		if h, err := layout.SaveCover(id, bytes.NewReader(info.Cover)); err == nil {
 			_ = st.SetCoverHash(ctx, id, h)

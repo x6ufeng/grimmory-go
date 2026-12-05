@@ -58,27 +58,27 @@ func (s *Server) koboLibrarySync(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	books, _, err := s.Store.ListBooks(r.Context(), u.ID, nil, "", 0, 0, "")
+	books, err := s.Store.ListKoboShelfBooks(r.Context(), u.ID)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	revs, _ := s.Store.BookRevisions(r.Context(), u.ID)
 	first := incoming.LastSuccessfulSyncPointId == "" && incoming.OngoingSyncPointId == ""
 	seen := snap.Books
 	if first {
 		seen = map[int64]string{}
 	}
 	present := map[int64]bool{}
+	shelfRevs := map[int64]string{}
 	var items []map[string]any
 	for _, b := range books {
 		present[b.ID] = true
-		rev := revs[b.ID]
+		shelfRevs[b.ID] = b.Rev
 		old, ok := seen[b.ID]
 		ent := s.koboEntitlement(r, b.ID, b.Title, false)
 		if !ok {
 			items = append(items, map[string]any{"NewEntitlement": ent})
-		} else if old != rev {
+		} else if old != b.Rev {
 			items = append(items, map[string]any{"ChangedEntitlement": ent})
 		}
 	}
@@ -98,7 +98,7 @@ func (s *Server) koboLibrarySync(w http.ResponseWriter, r *http.Request) {
 		UserID:           u.ID,
 		LastSuccessfulID: newID,
 		OngoingID:        newID,
-		Books:            revs,
+		Books:            shelfRevs,
 	}
 	_ = s.Store.SaveKoboSnapshot(r.Context(), newSnap)
 	tok := encodeKoboToken(koboSyncToken{OngoingSyncPointId: newID, LastSuccessfulSyncPointId: newID, RawKoboSyncToken: incoming.RawKoboSyncToken})

@@ -624,20 +624,32 @@ func (s *Store) ListTasks(ctx context.Context) ([]model.TaskInfo, error) {
 	return out, nil
 }
 
+const (
+	koboShelfName = "Kobo"
+	koboShelfIcon = "pi pi-tablet"
+	koboShelfIconType = "lucide"
+)
+
 func (s *Store) GetOrCreateKoboToken(ctx context.Context, userID int64) (model.KoboSyncSettings, error) {
 	st, err := s.getKoboSettings(ctx, userID)
-	if err == nil {
-		return st, nil
+	if err == ErrNotFound {
+		tok := newID()
+		_, err = s.DB.ExecContext(ctx, `INSERT INTO kobo_user_settings (user_id, token, sync_enabled) VALUES (?, ?, 1)`, userID, tok)
+		if err != nil {
+			return st, err
+		}
+		st, err = s.getKoboSettings(ctx, userID)
 	}
-	if err != ErrNotFound {
-		return st, err
-	}
-	tok := newID()
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO kobo_user_settings (user_id, token, sync_enabled) VALUES (?, ?, 1)`, userID, tok)
 	if err != nil {
 		return st, err
 	}
-	return s.getKoboSettings(ctx, userID)
+	if st.SyncEnabled {
+		if err := s.EnsureKoboShelf(ctx, userID); err != nil {
+			return st, err
+		}
+		return s.getKoboSettings(ctx, userID)
+	}
+	return st, nil
 }
 
 func (s *Store) RegenerateKoboToken(ctx context.Context, userID int64) (model.KoboSyncSettings, error) {
@@ -653,14 +665,25 @@ func (s *Store) RegenerateKoboToken(ctx context.Context, userID int64) (model.Ko
 			return model.KoboSyncSettings{}, err
 		}
 	}
-	return s.getKoboSettings(ctx, userID)
+	st, err := s.getKoboSettings(ctx, userID)
+	if err != nil {
+		return st, err
+	}
+	if st.SyncEnabled {
+		if err := s.EnsureKoboShelf(ctx, userID); err != nil {
+			return st, err
+		}
+		return s.getKoboSettings(ctx, userID)
+	}
+	return st, nil
 }
 
 func (s *Store) UpdateKoboSettings(ctx context.Context, userID int64, in model.KoboSyncSettings) (model.KoboSyncSettings, error) {
-	if _, err := s.GetOrCreateKoboToken(ctx, userID); err != nil {
+	prev, err := s.GetOrCreateKoboToken(ctx, userID)
+	if err != nil {
 		return model.KoboSyncSettings{}, err
 	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE kobo_user_settings SET
+	_, err = s.DB.ExecContext(ctx, `UPDATE kobo_user_settings SET
 		sync_enabled=?,
 		progress_mark_as_reading_threshold=?,
 		progress_mark_as_finished_threshold=?,
@@ -679,7 +702,121 @@ func (s *Store) UpdateKoboSettings(ctx context.Context, userID int64, in model.K
 	if err != nil {
 		return model.KoboSyncSettings{}, err
 	}
+	if in.SyncEnabled {
+		if err := s.EnsureKoboShelf(ctx, userID); err != nil {
+			return model.KoboSyncSettings{}, err
+		}
+	} else if prev.SyncEnabled {
+		if err := s.DeleteKoboShelf(ctx, userID); err != nil {
+			return model.KoboSyncSettings{}, err
+		}
+	}
 	return s.getKoboSettings(ctx, userID)
+}
+
+// EnsureKoboShelf creates the system Kobo shelf the Angular UI pins in the sidebar.
+func (s *Store) EnsureKoboShelf(ctx context.Context, userID int64) error {
+	var id int64
+	var icon sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT id, icon FROM shelf WHERE user_id=? AND name=?`, userID, koboShelfName).Scan(&id, &icon)
+	if err == sql.ErrNoRows {
+		sh, err := s.CreateShelf(ctx, userID, koboShelfName, koboShelfIcon, koboShelfIconType)
+		if err != nil {
+			if err == ErrConflict {
+				err = s.DB.QueryRowContext(ctx, `SELECT id FROM shelf WHERE user_id=? AND name=?`, userID, koboShelfName).Scan(&id)
+				if err != nil {
+					return err
+				}
+			} else {
+				return err
+			}
+		} else {
+			id = sh.ID
+		}
+	} else if err != nil {
+		return err
+	} else if icon.String != koboShelfIcon {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE shelf SET icon=?, icon_type=? WHERE id=?`, koboShelfIcon, koboShelfIconType, id); err != nil {
+			return err
+		}
+	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE kobo_user_settings SET shelf_id=? WHERE user_id=?`, id, userID)
+	return err
+}
+
+// DeleteKoboShelf removes the system Kobo shelf when sync is turned off.
+func (s *Store) DeleteKoboShelf(ctx context.Context, userID int64) error {
+	var id sql.NullInt64
+	_ = s.DB.QueryRowContext(ctx, `SELECT shelf_id FROM kobo_user_settings WHERE user_id=?`, userID).Scan(&id)
+	if id.Valid {
+		_, _ = s.DB.ExecContext(ctx, `DELETE FROM shelf WHERE id=? AND user_id=?`, id.Int64, userID)
+	}
+	_, _ = s.DB.ExecContext(ctx, `DELETE FROM shelf WHERE user_id=? AND name=?`, userID, koboShelfName)
+	_, err := s.DB.ExecContext(ctx, `UPDATE kobo_user_settings SET shelf_id=NULL WHERE user_id=?`, userID)
+	return err
+}
+
+type KoboShelfBook struct {
+	ID    int64
+	Title string
+	Rev   string
+}
+
+// ListKoboShelfBooks returns books currently on the user's Kobo shelf.
+func (s *Store) ListKoboShelfBooks(ctx context.Context, userID int64) ([]KoboShelfBook, error) {
+	st, err := s.getKoboSettings(ctx, userID)
+	if err != nil {
+		if err == ErrNotFound {
+			return []KoboShelfBook{}, nil
+		}
+		return nil, err
+	}
+	if !st.SyncEnabled || st.ShelfID == nil {
+		return []KoboShelfBook{}, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT b.id, COALESCE(m.title, ''), COALESCE(b.metadata_updated_at, b.added_on, '')
+		FROM book_shelf_mapping bsm
+		JOIN book b ON b.id=bsm.book_id AND b.deleted=0
+		LEFT JOIN book_metadata m ON m.book_id=b.id
+		WHERE bsm.shelf_id=?`, *st.ShelfID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []KoboShelfBook
+	for rows.Next() {
+		var b KoboShelfBook
+		if err := rows.Scan(&b.ID, &b.Title, &b.Rev); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	if out == nil {
+		out = []KoboShelfBook{}
+	}
+	return out, rows.Err()
+}
+
+// AutoAddBookToKoboShelves adds a newly imported book to every user shelf with auto-add on.
+func (s *Store) AutoAddBookToKoboShelves(ctx context.Context, bookID int64) error {
+	rows, err := s.DB.QueryContext(ctx, `SELECT user_id, shelf_id FROM kobo_user_settings
+		WHERE sync_enabled=1 AND auto_add_to_shelf=1 AND shelf_id IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var shelfIDs []int64
+	for rows.Next() {
+		var userID, shelfID int64
+		if err := rows.Scan(&userID, &shelfID); err != nil {
+			return err
+		}
+		shelfIDs = append(shelfIDs, shelfID)
+	}
+	if len(shelfIDs) == 0 {
+		return nil
+	}
+	return s.AssignShelves(ctx, []int64{bookID}, shelfIDs, false)
 }
 
 func (s *Store) getKoboSettings(ctx context.Context, userID int64) (model.KoboSyncSettings, error) {
