@@ -1,7 +1,8 @@
 # Angular production build is part of the image. A Dockge / compose rebuild
 # serves the UI from WEB_DIR (/app/web/dist) with no extra frontend step.
 # No BuildKit cache mounts: Dockge and stock docker build must work as-is.
-FROM node:24-bookworm-slim AS frontend
+# Frontend and Go stages run on the build host; the final image is the target.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS frontend
 WORKDIR /frontend
 ENV CI=1 \
     NG_CLI_ANALYTICS=false \
@@ -14,14 +15,16 @@ RUN pnpm config set store-dir /pnpm/store && \
 COPY frontend/ ./
 RUN pnpm run build:prod
 
-FROM golang:1.24-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.24-bookworm AS build
+ARG TARGETOS
+ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY migrations/ ./migrations/
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/grimmory ./cmd/grimmory
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags="-s -w" -o /out/grimmory ./cmd/grimmory
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates wget \
