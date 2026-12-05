@@ -110,6 +110,8 @@ kobo.com 按 TLS 指纹拦截普通客户端，页面抓取需走 **kobo-fetcher
 - KOReader 进度同步（FileFingerprint 部分 MD5，`x-auth-user` / `x-auth-key`）
 - SMTP / Kindle 发书（发信账号与收件人、`POST /api/v1/email/book`）
 - OPDS v1/v2 目录（基本认证或 JWT），设置页会显示目录地址
+- **Komga 兼容 API**（`/komga/api/v1|v2/**`，HTTP Basic 认证，认证账号为 OPDS 用户），供 Komga 客户端使用
+- 阅读/听书统计 API（`/api/v1/user-stats/reading/*`、`/listening/*`，热力图、streak、速度、完成度等 27 个指标）
 
 其它仍保留的能力：书架与动态书架规则、BookDrop、OIDC、批注 API、远程头认证。这些不是当前产品的重点，但没有删掉。
 
@@ -119,10 +121,10 @@ kobo.com 按 TLS 指纹拦截普通客户端，页面抓取需走 **kobo-fetcher
 
 **尚未完成（非当前目标）**
 
-- OIDC 组映射与强制仅 SSO
+- OIDC 登录时按组同步权限（管理端 CRUD 已支持 `/api/v1/admin/oidc-group-mappings`）与强制仅 SSO
 - Hardcover、ComicVine、豆瓣、Audible 等其它元数据源
 - 有声书转码、部分非 `chpl` 章节格式
-- Komga API、WebSocket、笔记统计面板、MariaDB 导入
+- WebSocket 完整 SockJS、MariaDB 导入
 
 ### API 说明（有意与上游不同之处）
 
@@ -178,7 +180,9 @@ For Kobo Store metadata, compose already sets `KOBO_FETCHER_URL=http://kobo-fetc
 - Kobo device sync; EPUB sources are converted to **KEPUB** (cached under the data dir). Built-in Go converter by default; optional `kepubify` via `KEPUBIFY_PATH`
 - KOReader progress sync and SMTP/Kindle sending
 - OPDS catalog; the settings page shows the catalog URL
+- **Komga-compatible API** at `/komga/api/v1|v2/**` (HTTP Basic against OPDS users) for Komga clients
+- Reading/listening statistics API (`/api/v1/user-stats/**`, 27 endpoints: heatmap, streak, speed, completion, …)
 
 **Goodreads limitation:** there is no supported official API. This port uses the same unofficial public autocomplete + GraphQL path as upstream Grimmory. It may break or be rate-limited. Ratings are shown only when the source returns them; nothing is invented.
 
-KEPUB conversion, Kobo download, frontend serving, and Goodreads parsing are covered by unit/HTTP tests (`go test ./...`).
+KEPUB conversion, Kobo download, frontend serving, and Goodreads parsing are covered by unit/HTTP tests (`go test ./...`). Endpoint parity with upstream Grimmory is tracked in `docs/PARITY-REMAINING.md` (all 350 upstream controller endpoints have a Go counterpart).

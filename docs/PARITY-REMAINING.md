@@ -1,7 +1,19 @@
-# Remaining gaps vs original Grimmory (Kobo fork first)
+# Parity vs original Grimmory
 
-Last local pass kept changes only under `/workspace/grimmory-go` (not pushed).
-Remote must stay at `ef5d1ec`. Workspace may have no `.git`.
+Endpoint parity: all **350** upstream controller endpoints (`/tmp` diff of
+`@RequestMapping`/`@*Mapping` vs registered chi routes) now have a Go
+counterpart; the only exception is upstream's bare-root `/{shelfId}` shelf
+routes, covered by `/api/v1/shelves/{shelfId}` instead (a bare root pattern
+would hijack every single-segment URL).
+
+Latest pass added: full `/api/v1/user-stats/**` reading+listening analytics
+(27 endpoints), `/api/v1/app/**` mobile API, **Komga-compatible API**
+(`/komga/api/v1|v2/**`, Basic auth via OPDS users), remaining Kobo device
+endpoints, audit logs, OIDC group-mapping CRUD, OPDS users v2, icons, PDF
+annotations, reviews/notes/bookmarks details, hardcover settings, metadata
+tasks, books extras (physical, duplicates, attach-file, viewer settings,
+download-all, additional files, bulk metadata, cover ops, comicinfo).
+Migrations `000007`/`000008` add the required columns/tables.
 
 ## Done previously
 - EPUB OPF metadata write-back + `.metadata.json` sidecar (LOCAL + settings gated)
