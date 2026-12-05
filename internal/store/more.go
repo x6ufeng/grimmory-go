@@ -625,21 +625,108 @@ func (s *Store) ListTasks(ctx context.Context) ([]model.TaskInfo, error) {
 }
 
 func (s *Store) GetOrCreateKoboToken(ctx context.Context, userID int64) (model.KoboSyncSettings, error) {
+	st, err := s.getKoboSettings(ctx, userID)
+	if err == nil {
+		return st, nil
+	}
+	if err != ErrNotFound {
+		return st, err
+	}
+	tok := newID()
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO kobo_user_settings (user_id, token, sync_enabled) VALUES (?, ?, 1)`, userID, tok)
+	if err != nil {
+		return st, err
+	}
+	return s.getKoboSettings(ctx, userID)
+}
+
+func (s *Store) RegenerateKoboToken(ctx context.Context, userID int64) (model.KoboSyncSettings, error) {
+	tok := newID()
+	res, err := s.DB.ExecContext(ctx, `UPDATE kobo_user_settings SET token=? WHERE user_id=?`, tok, userID)
+	if err != nil {
+		return model.KoboSyncSettings{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		_, err = s.DB.ExecContext(ctx, `INSERT INTO kobo_user_settings (user_id, token, sync_enabled) VALUES (?, ?, 1)`, userID, tok)
+		if err != nil {
+			return model.KoboSyncSettings{}, err
+		}
+	}
+	return s.getKoboSettings(ctx, userID)
+}
+
+func (s *Store) UpdateKoboSettings(ctx context.Context, userID int64, in model.KoboSyncSettings) (model.KoboSyncSettings, error) {
+	if _, err := s.GetOrCreateKoboToken(ctx, userID); err != nil {
+		return model.KoboSyncSettings{}, err
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE kobo_user_settings SET
+		sync_enabled=?,
+		progress_mark_as_reading_threshold=?,
+		progress_mark_as_finished_threshold=?,
+		auto_add_to_shelf=?,
+		hardcover_api_key=?,
+		hardcover_sync_enabled=?
+		WHERE user_id=?`,
+		in.SyncEnabled,
+		nullFloat(in.ProgressMarkAsReadingThreshold),
+		nullFloat(in.ProgressMarkAsFinishedThreshold),
+		in.AutoAddToShelf,
+		nullString(in.HardcoverApiKey),
+		in.HardcoverSyncEnabled,
+		userID,
+	)
+	if err != nil {
+		return model.KoboSyncSettings{}, err
+	}
+	return s.getKoboSettings(ctx, userID)
+}
+
+func (s *Store) getKoboSettings(ctx context.Context, userID int64) (model.KoboSyncSettings, error) {
 	var st model.KoboSyncSettings
 	var shelf sql.NullInt64
-	err := s.DB.QueryRowContext(ctx, `SELECT token, sync_enabled, shelf_id FROM kobo_user_settings WHERE user_id=?`, userID).
-		Scan(&st.Token, &st.SyncEnabled, &shelf)
+	var reading, finished sql.NullFloat64
+	var hardcoverKey sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT token, sync_enabled, shelf_id,
+		progress_mark_as_reading_threshold, progress_mark_as_finished_threshold,
+		auto_add_to_shelf, hardcover_api_key, hardcover_sync_enabled
+		FROM kobo_user_settings WHERE user_id=?`, userID).
+		Scan(&st.Token, &st.SyncEnabled, &shelf, &reading, &finished, &st.AutoAddToShelf, &hardcoverKey, &st.HardcoverSyncEnabled)
 	if err == sql.ErrNoRows {
-		tok := newID()
-		_, err = s.DB.ExecContext(ctx, `INSERT INTO kobo_user_settings (user_id, token, sync_enabled) VALUES (?, ?, 1)`, userID, tok)
-		st.Token = tok
-		st.SyncEnabled = true
+		return st, ErrNotFound
+	}
+	if err != nil {
 		return st, err
 	}
 	if shelf.Valid {
 		st.ShelfID = &shelf.Int64
 	}
-	return st, err
+	if reading.Valid {
+		v := reading.Float64
+		st.ProgressMarkAsReadingThreshold = &v
+	}
+	if finished.Valid {
+		v := finished.Float64
+		st.ProgressMarkAsFinishedThreshold = &v
+	}
+	if hardcoverKey.Valid {
+		st.HardcoverApiKey = hardcoverKey.String
+	}
+	return st, nil
+}
+
+func nullFloat(v *float64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+func nullString(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
 }
 
 func (s *Store) UserByKoboToken(ctx context.Context, token string) (int64, error) {

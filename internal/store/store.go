@@ -241,11 +241,15 @@ func (u *UserRow) ToDTO(libs []model.Library, settings map[string]any) model.Use
 	if libs == nil {
 		libs = []model.Library{}
 	}
+	perms := u.Permissions
+	if perms.Admin {
+		perms.CanSyncKobo = true
+	}
 	return model.User{
 		ID: u.ID, Username: u.Username, IsDefaultPassword: u.IsDefaultPassword,
 		Name: u.Name, Email: email, Locale: u.Locale, Theme: u.Theme, ThemeAccent: accent,
 		ThemeSyncEnabled: u.ThemeSyncEnabled, UIFont: u.UIFont, ProvisioningMethod: u.Provisioning,
-		AssignedLibraries: libs, Permissions: u.Permissions, UserSettings: settings,
+		AssignedLibraries: libs, Permissions: perms, UserSettings: settings,
 	}
 }
 

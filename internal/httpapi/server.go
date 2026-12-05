@@ -266,6 +266,10 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/api/v1/media/bookdrop/{bookdropId}/cover", s.bookdropCover)
 
 		r.Post("/api/v1/metadata/fetch", s.fetchMetadata)
+		r.Post("/api/v1/books/{bookId}/metadata/prospective", s.prospectiveMetadata)
+		r.Post("/api/v1/books/{bookId}/metadata/covers", s.prospectiveCovers)
+		r.Post("/api/v1/books/metadata/isbn-lookup", s.isbnLookup)
+		r.Get("/api/v1/books/{bookId}/file-metadata", s.fileMetadata)
 		r.Put("/api/v1/books/{bookId}/metadata", s.updateMetadata)
 		r.Post("/api/v1/metadata/refresh", s.refreshMetadata)
 		r.Post("/api/v1/books/metadata/manage/consolidate", s.consolidateMetadata)
@@ -279,7 +283,10 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/api/v1/tasks", s.listTasks)
 		r.Post("/api/v1/tasks", s.createTask)
 
-		r.Get("/api/v1/kobo/settings", s.koboSettings)
+		r.Get("/api/v1/kobo-settings", s.koboSettings)
+		r.Put("/api/v1/kobo-settings/token", s.koboSettingsToken)
+		r.Put("/api/v1/kobo-settings", s.updateKoboSettings)
+		r.Get("/api/v1/kobo/settings", s.koboSettings) // legacy alias
 		r.Get("/api/v1/koreader/user", s.koreaderUserInfo)
 		r.Get("/api/v1/koreader-users/me", s.koreaderUserInfo)
 

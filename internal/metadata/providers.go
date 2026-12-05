@@ -142,14 +142,16 @@ func SearchGoogle(title, author, isbn string) ([]Info, error) {
 
 func SearchOpenLibrary(title, author, isbn string) ([]Info, error) {
 	q := url.Values{}
+	// ISBN alone is the most reliable OL query; combining title/author AND isbn often returns zero.
 	if isbn != "" {
 		q.Set("isbn", isbn)
-	}
-	if title != "" {
-		q.Set("title", title)
-	}
-	if author != "" {
-		q.Set("author", author)
+	} else {
+		if title != "" {
+			q.Set("title", title)
+		}
+		if author != "" {
+			q.Set("author", author)
+		}
 	}
 	q.Set("limit", "10")
 	u := "https://openlibrary.org/search.json?" + q.Encode()
@@ -294,7 +296,7 @@ func SearchGoodreads(ctx context.Context, title, author, isbn string) ([]Info, e
 			SeriesNumber:  h.SeriesNumber,
 			PageCount:     h.PageCount,
 			Subjects:      h.Categories,
-			Provider:      "Goodreads",
+			Provider:      "GoodReads",
 			ExternalURL:   h.ExternalURL,
 			ThumbnailURL:  h.ThumbnailURL,
 			GoodreadsID:   h.GoodreadsID,

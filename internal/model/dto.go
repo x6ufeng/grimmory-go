@@ -537,9 +537,14 @@ type KoreaderUserDTO struct {
 }
 
 type KoboSyncSettings struct {
-	Token       string `json:"token,omitempty"`
-	SyncEnabled bool   `json:"syncEnabled"`
-	ShelfID     *int64 `json:"shelfId,omitempty"`
+	Token                            string   `json:"token,omitempty"`
+	SyncEnabled                      bool     `json:"syncEnabled"`
+	ShelfID                          *int64   `json:"shelfId,omitempty"`
+	ProgressMarkAsReadingThreshold   *float64 `json:"progressMarkAsReadingThreshold,omitempty"`
+	ProgressMarkAsFinishedThreshold  *float64 `json:"progressMarkAsFinishedThreshold,omitempty"`
+	AutoAddToShelf                   bool     `json:"autoAddToShelf"`
+	HardcoverApiKey                  string   `json:"hardcoverApiKey,omitempty"`
+	HardcoverSyncEnabled             bool     `json:"hardcoverSyncEnabled,omitempty"`
 }
 
 // Page is a Spring Data compatible page wrapper used by /api/v1/books/page.

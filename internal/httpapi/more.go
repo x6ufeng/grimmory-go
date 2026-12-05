@@ -411,12 +411,55 @@ func (s *Server) cbxPage(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, rc)
 }
 
-func (s *Server) koboSettings(w http.ResponseWriter, r *http.Request) {
+func (s *Server) requireKoboSync(w http.ResponseWriter, r *http.Request) (AuthUser, bool) {
 	u, ok := requireUser(w, r)
+	if !ok {
+		return u, false
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanSyncKobo {
+		writeErr(w, 403, "Forbidden")
+		return u, false
+	}
+	return u, true
+}
+
+func (s *Server) koboSettings(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.requireKoboSync(w, r)
 	if !ok {
 		return
 	}
 	st, err := s.Store.GetOrCreateKoboToken(r.Context(), u.ID)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+func (s *Server) koboSettingsToken(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.requireKoboSync(w, r)
+	if !ok {
+		return
+	}
+	st, err := s.Store.RegenerateKoboToken(r.Context(), u.ID)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, st)
+}
+
+func (s *Server) updateKoboSettings(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.requireKoboSync(w, r)
+	if !ok {
+		return
+	}
+	var body model.KoboSyncSettings
+	if err := readJSON(r, &body); err != nil {
+		writeErr(w, 400, "Invalid request body")
+		return
+	}
+	st, err := s.Store.UpdateKoboSettings(r.Context(), u.ID, body)
 	if err != nil {
 		storeErr(w, err)
 		return
