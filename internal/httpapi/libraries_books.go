@@ -411,6 +411,9 @@ func (s *Server) deleteBooks(w http.ResponseWriter, r *http.Request) {
 	if len(ids) == 0 {
 		ids = body.IDs
 	}
+	if len(ids) == 0 {
+		ids = parseIDList(r.URL.Query().Get("ids"))
+	}
 	if err := s.Store.DeleteBooks(r.Context(), ids); err != nil {
 		storeErr(w, err)
 		return

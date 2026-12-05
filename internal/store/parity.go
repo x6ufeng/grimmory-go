@@ -97,14 +97,32 @@ func (s *Store) DeleteBookNoteV2(ctx context.Context, userID, id int64) error {
 	return nil
 }
 
-func (s *Store) CreateReadingSession(ctx context.Context, userID, bookID int64, bookType string, duration *int) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO reading_sessions (user_id, book_id, book_type, duration_seconds, ended_at)
-		VALUES (?,?,?,?, CASE WHEN ? IS NULL THEN NULL ELSE datetime('now') END)`,
-		userID, bookID, bookType, duration, duration)
+type ReadingSessionInput struct {
+	BookType      string
+	Duration      *int
+	StartProgress *float64
+	EndProgress   *float64
+	ProgressDelta *float64
+	StartLocation string
+	EndLocation   string
+}
+
+func (s *Store) CreateReadingSession(ctx context.Context, userID, bookID int64, in ReadingSessionInput) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO reading_sessions
+		(user_id, book_id, book_type, duration_seconds, ended_at, start_progress, end_progress, progress_delta, start_location, end_location)
+		VALUES (?,?,?,?, CASE WHEN ? IS NULL THEN NULL ELSE datetime('now') END, ?,?,?,?,?)`,
+		userID, bookID, in.BookType, in.Duration, in.Duration, in.StartProgress, in.EndProgress, in.ProgressDelta, strPtr(in.StartLocation), strPtr(in.EndLocation))
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+func strPtr(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 type ReadingSession struct {
@@ -206,6 +224,21 @@ func (s *Store) CreateBookmark(ctx context.Context, userID, bookID int64, title,
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+func (s *Store) UpdateBookmark(ctx context.Context, userID, id int64, notes, color *string) error {
+	var n, c sql.NullString
+	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(notes,''), COALESCE(color,'') FROM book_marks WHERE id=? AND user_id=?`, id, userID).Scan(&n, &c); err != nil {
+		return ErrNotFound
+	}
+	if notes != nil {
+		n = sql.NullString{String: *notes, Valid: true}
+	}
+	if color != nil {
+		c = sql.NullString{String: *color, Valid: true}
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE book_marks SET notes=?, color=? WHERE id=? AND user_id=?`, n, c, id, userID)
+	return err
 }
 
 func (s *Store) DeleteBookmark(ctx context.Context, userID, id int64) error {

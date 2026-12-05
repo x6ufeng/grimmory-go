@@ -207,7 +207,7 @@ func (s *Store) ListBooks(ctx context.Context, userID int64, libraryID *int64, q
 }
 
 func (s *Store) loadBooks(ctx context.Context, userID int64, where string, args []any, order string, limit, offset int) ([]model.Book, error) {
-	q := `SELECT b.id, b.library_id, l.name, b.library_path_id, b.metadata_match_score, b.is_physical, b.added_on, b.book_cover_hash,
+	q := `SELECT b.id, b.library_id, l.name, b.library_path_id, b.metadata_match_score, b.is_physical, b.added_on, b.scanned_on, b.book_cover_hash,
 		m.title, m.subtitle, m.publisher, m.published_date, m.description, m.series_name, m.series_number, m.series_total,
 		m.isbn_13, m.isbn_10, m.page_count, m.language, m.rating, m.google_id, m.openlibrary_id, m.asin, m.cover_updated_on,
 		m.goodreads_id, m.goodreads_rating, m.goodreads_review_count, m.external_url, m.age_rating, m.content_rating, m.narrator
@@ -234,7 +234,7 @@ func (s *Store) loadBooks(ctx context.Context, userID int64, where string, args 
 		var libPathID sql.NullInt64
 		var score sql.NullFloat64
 		var physical bool
-		var addedOn sql.NullString
+		var addedOn, scannedOn sql.NullString
 		var coverHash sql.NullString
 		var title, subtitle, publisher, desc, series, isbn13, isbn10, lang, google, ol, asin sql.NullString
 		var pubDate sql.NullString
@@ -243,7 +243,7 @@ func (s *Store) loadBooks(ctx context.Context, userID int64, where string, args 
 		var rating, grRating sql.NullFloat64
 		var coverUp, grID, extURL, contentRating, narrator sql.NullString
 		var grReviews, ageRating sql.NullInt64
-		if err := rows.Scan(&b.ID, &b.LibraryID, &b.LibraryName, &libPathID, &score, &physical, &addedOn, &coverHash,
+		if err := rows.Scan(&b.ID, &b.LibraryID, &b.LibraryName, &libPathID, &score, &physical, &addedOn, &scannedOn, &coverHash,
 			&title, &subtitle, &publisher, &pubDate, &desc, &series, &seriesNum, &seriesTotal,
 			&isbn13, &isbn10, &pageCount, &lang, &rating, &google, &ol, &asin, &coverUp,
 			&grID, &grRating, &grReviews, &extURL, &ageRating, &contentRating, &narrator); err != nil {
@@ -252,6 +252,7 @@ func (s *Store) loadBooks(ctx context.Context, userID int64, where string, args 
 		b.Title = title.String
 		b.IsPhysical = boolPtr(physical)
 		b.AddedOn = timePtr(addedOn)
+		b.ScannedOn = timePtr(scannedOn)
 		if score.Valid {
 			v := score.Float64
 			b.MetadataMatchScore = &v

@@ -13,7 +13,7 @@ import (
 )
 
 func (s *Store) ListShelves(ctx context.Context, userID int64) ([]model.Shelf, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, icon, icon_type, user_id FROM shelf WHERE user_id=? ORDER BY name`, userID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, icon, icon_type, user_id, is_public FROM shelf WHERE user_id=? OR is_public=1 ORDER BY name`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -22,10 +22,12 @@ func (s *Store) ListShelves(ctx context.Context, userID int64) ([]model.Shelf, e
 	for rows.Next() {
 		var sh model.Shelf
 		var icon, iconType sql.NullString
-		if err := rows.Scan(&sh.ID, &sh.Name, &icon, &iconType, &sh.UserID); err != nil {
+		var pub bool
+		if err := rows.Scan(&sh.ID, &sh.Name, &icon, &iconType, &sh.UserID, &pub); err != nil {
 			return nil, err
 		}
 		sh.Icon, sh.IconType = icon.String, iconType.String
+		sh.PublicShelf = pub
 		out = append(out, sh)
 	}
 	if out == nil {
@@ -128,8 +130,14 @@ func (s *Store) GetBooksByIDs(ctx context.Context, userID int64, ids []int64) ([
 	return books, nil
 }
 
+func (s *Store) ShelfBookCount(ctx context.Context, shelfID int64) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM book_shelf_mapping WHERE shelf_id=?`, shelfID).Scan(&n)
+	return n, err
+}
+
 func (s *Store) ListMagicShelves(ctx context.Context, userID int64) ([]model.MagicShelf, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, icon, icon_type, filter_json FROM magic_shelf WHERE user_id=?`, userID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, icon, icon_type, filter_json, is_public FROM magic_shelf WHERE user_id=? OR is_public=1`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -138,10 +146,12 @@ func (s *Store) ListMagicShelves(ctx context.Context, userID int64) ([]model.Mag
 	for rows.Next() {
 		var m model.MagicShelf
 		var icon, iconType, raw sql.NullString
-		if err := rows.Scan(&m.ID, &m.Name, &icon, &iconType, &raw); err != nil {
+		var pub bool
+		if err := rows.Scan(&m.ID, &m.Name, &icon, &iconType, &raw, &pub); err != nil {
 			return nil, err
 		}
 		m.Icon, m.IconType = icon.String, iconType.String
+		m.Public = pub
 		if raw.Valid {
 			m.FilterJson = model.FilterJSON(raw.String)
 		}

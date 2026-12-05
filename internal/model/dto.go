@@ -285,6 +285,7 @@ type Book struct {
 	Title              string        `json:"title"`
 	LastReadTime       *string       `json:"lastReadTime,omitempty"`
 	AddedOn            *string       `json:"addedOn,omitempty"`
+	ScannedOn          *string       `json:"scannedOn,omitempty"`
 	Metadata           *BookMetadata `json:"metadata,omitempty"`
 	MetadataMatchScore *float64      `json:"metadataMatchScore,omitempty"`
 	PdfProgress        any           `json:"pdfProgress,omitempty"`
@@ -348,12 +349,13 @@ type BookMetadata struct {
 }
 
 type Shelf struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Icon     string `json:"icon,omitempty"`
-	IconType string `json:"iconType,omitempty"`
-	UserID   int64  `json:"userId,omitempty"`
-	Sort     any    `json:"sort,omitempty"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Icon        string `json:"icon,omitempty"`
+	IconType    string `json:"iconType,omitempty"`
+	UserID      int64  `json:"userId,omitempty"`
+	Sort        any    `json:"sort,omitempty"`
+	PublicShelf bool   `json:"publicShelf"`
 }
 
 // FilterJSON stores a magic-shelf GroupRule tree. The Angular client sends and
@@ -387,6 +389,7 @@ type MagicShelf struct {
 	Icon       string     `json:"icon,omitempty"`
 	IconType   string     `json:"iconType,omitempty"`
 	FilterJson FilterJSON `json:"filterJson"`
+	Public     bool       `json:"publicShelf"`
 }
 
 type ReadProgressRequest struct {

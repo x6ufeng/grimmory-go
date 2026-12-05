@@ -6,6 +6,7 @@ import (
 
 	"github.com/x6ufeng/grimmory-go/internal/model"
 	"github.com/x6ufeng/grimmory-go/internal/sidecar"
+	"github.com/x6ufeng/grimmory-go/internal/store"
 )
 
 func (s *Server) bookRecommendations(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +115,25 @@ func (s *Server) createReadingSession(w http.ResponseWriter, r *http.Request) {
 		d := int(v)
 		duration = &d
 	}
-	id, err := s.Store.CreateReadingSession(r.Context(), u.ID, int64(bookID), bookType, duration)
+	num := func(k string) *float64 {
+		if v, ok := body[k].(float64); ok {
+			return &v
+		}
+		return nil
+	}
+	str := func(k string) string {
+		v, _ := body[k].(string)
+		return v
+	}
+	id, err := s.Store.CreateReadingSession(r.Context(), u.ID, int64(bookID), store.ReadingSessionInput{
+		BookType:      bookType,
+		Duration:      duration,
+		StartProgress: num("startProgress"),
+		EndProgress:   num("endProgress"),
+		ProgressDelta: num("progressDelta"),
+		StartLocation: str("startLocation"),
+		EndLocation:   str("endLocation"),
+	})
 	if err != nil {
 		storeErr(w, err)
 		return
