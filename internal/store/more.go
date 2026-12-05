@@ -103,6 +103,31 @@ func (s *Store) AssignShelves(ctx context.Context, bookIDs, shelfIDs []int64, re
 	return tx.Commit()
 }
 
+func (s *Store) UnassignShelves(ctx context.Context, bookIDs, shelfIDs []int64) error {
+	if len(bookIDs) == 0 || len(shelfIDs) == 0 {
+		return nil
+	}
+	inB, aB := inClause(bookIDs)
+	inS, aS := inClause(shelfIDs)
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM book_shelf_mapping WHERE book_id IN (`+inB+`) AND shelf_id IN (`+inS+`)`, append(aB, aS...)...)
+	return err
+}
+
+func (s *Store) GetBooksByIDs(ctx context.Context, userID int64, ids []int64) ([]model.Book, error) {
+	if len(ids) == 0 {
+		return []model.Book{}, nil
+	}
+	in, args := inClause(ids)
+	books, err := s.loadBooks(ctx, userID, "b.deleted=0 AND b.id IN ("+in+")", args, "b.id ASC", 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	if books == nil {
+		books = []model.Book{}
+	}
+	return books, nil
+}
+
 func (s *Store) ListMagicShelves(ctx context.Context, userID int64) ([]model.MagicShelf, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, icon, icon_type, filter_json FROM magic_shelf WHERE user_id=?`, userID)
 	if err != nil {

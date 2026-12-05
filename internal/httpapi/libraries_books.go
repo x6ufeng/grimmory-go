@@ -626,20 +626,89 @@ func (s *Server) recentlyAdded(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) assignShelves(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 	var body struct {
-		BookIDs  []int64 `json:"bookIds"`
-		ShelfIDs []int64 `json:"shelfIds"`
-		Replace  bool    `json:"replace"`
+		BookIDs           []int64 `json:"bookIds"`
+		ShelvesToAssign   []int64 `json:"shelvesToAssign"`
+		ShelvesToUnassign []int64 `json:"shelvesToUnassign"`
+		ShelfIDs          []int64 `json:"shelfIds"`
+		Replace           bool    `json:"replace"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeErr(w, 400, "Invalid request body")
 		return
 	}
-	if err := s.Store.AssignShelves(r.Context(), body.BookIDs, body.ShelfIDs, body.Replace); err != nil {
+	bookIDs := uniquePositiveIDs(body.BookIDs)
+	assign := uniquePositiveIDs(body.ShelvesToAssign)
+	unassign := uniquePositiveIDs(body.ShelvesToUnassign)
+	legacy := len(assign) == 0 && len(unassign) == 0 && len(body.ShelfIDs) > 0
+	if legacy {
+		assign = uniquePositiveIDs(body.ShelfIDs)
+	}
+	ctx := r.Context()
+	for _, sid := range append(append([]int64{}, assign...), unassign...) {
+		if _, err := s.Store.GetShelf(ctx, sid, u.ID); err != nil {
+			writeErr(w, http.StatusForbidden, "Cannot assign shelves that do not belong to the user.")
+			return
+		}
+	}
+	if len(bookIDs) > 0 {
+		books, err := s.Store.GetBooksByIDs(ctx, u.ID, bookIDs)
+		if err != nil {
+			storeErr(w, err)
+			return
+		}
+		if len(books) != len(bookIDs) {
+			writeErr(w, http.StatusNotFound, "Book not found")
+			return
+		}
+		for _, b := range books {
+			if !s.Store.UserCanAccessLibrary(ctx, u.ID, b.LibraryID, u.Permissions.Admin) {
+				writeErr(w, http.StatusForbidden, "Cannot assign shelves to a book the user cannot access.")
+				return
+			}
+		}
+	}
+	if legacy && body.Replace {
+		if err := s.Store.AssignShelves(ctx, bookIDs, assign, true); err != nil {
+			storeErr(w, err)
+			return
+		}
+	} else {
+		if err := s.Store.UnassignShelves(ctx, bookIDs, unassign); err != nil {
+			storeErr(w, err)
+			return
+		}
+		if err := s.Store.AssignShelves(ctx, bookIDs, assign, false); err != nil {
+			storeErr(w, err)
+			return
+		}
+	}
+	out, err := s.Store.GetBooksByIDs(ctx, u.ID, bookIDs)
+	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if out == nil {
+		out = []model.Book{}
+	}
+	writeJSON(w, 200, out)
+}
+
+func uniquePositiveIDs(ids []int64) []int64 {
+	seen := map[int64]bool{}
+	var out []int64
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 func (s *Server) downloadBook(w http.ResponseWriter, r *http.Request) {
