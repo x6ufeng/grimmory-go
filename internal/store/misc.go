@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strings"
+
+	"github.com/x6ufeng/grimmory-go/internal/auth"
 )
 
 // --- Audit log ---
@@ -554,4 +556,32 @@ func (s *Store) DeleteAuthor(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return tx.Commit()
+}
+
+// OpdsUserIDByCredentials validates HTTP Basic credentials against OPDS users.
+func (s *Store) OpdsUserIDByCredentials(ctx context.Context, username, password string) (int64, bool) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, user_id, password_hash FROM opds_user_v2 WHERE username=?`, username)
+	if err != nil {
+		return 0, false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, userID int64
+		var hash string
+		if err := rows.Scan(&id, &userID, &hash); err != nil {
+			continue
+		}
+		if auth.CheckPassword(hash, password) {
+			return userID, true
+		}
+	}
+	return 0, false
+}
+
+func (s *Store) CreateAuthor(ctx context.Context, name, description, asin string) (int64, error) {
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO author (name, COALESCE(description,''), COALESCE(asin,'')) VALUES (?,?,?)`, name, description, asin)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }
