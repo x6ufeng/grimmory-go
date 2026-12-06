@@ -45,24 +45,22 @@ func (s *Store) AuthenticateKoreader(ctx context.Context, username, key string) 
 	key = strings.ToLower(strings.TrimSpace(key))
 	var stored sql.NullString
 	var kid sql.NullInt64
-	_ = s.DB.QueryRowContext(ctx, `SELECT id, password_md5 FROM koreader_user WHERE booklore_user_id=? OR username=?`, u.ID, username).
-		Scan(&kid, &stored)
-	if stored.Valid && strings.EqualFold(stored.String, key) {
-		return u, kid.Int64, nil
+	var syncEnabled bool
+	err = s.DB.QueryRowContext(ctx, `SELECT id, password_md5, sync_enabled FROM koreader_user WHERE booklore_user_id=? OR username=?`, u.ID, username).
+		Scan(&kid, &stored, &syncEnabled)
+	if err != nil || !kid.Valid {
+		// No koreader_user row: upstream rejects too (the account must be
+		// provisioned via /koreader-users first). Never auto-provision from
+		// an arbitrary key.
+		return nil, 0, ErrNotFound
 	}
-	// We cannot recover the plaintext password, so a matching koreader_user
-	// row is the normal path. If none exists yet, accept the header and bind
-	// the account (KOReader sends the MD5 of whatever password the user set
-	// in the plugin — typically the same as the Grimmory password). When the
-	// user also stores password_md5 at /koreader-users/me we check it next time.
-	if !kid.Valid {
-		id, err := s.EnsureKoreaderUser(ctx, u.ID, username, key)
-		if err != nil {
-			return nil, 0, err
-		}
-		return u, id, nil
+	if !syncEnabled {
+		return nil, 0, ErrNotFound
 	}
-	return nil, 0, ErrNotFound
+	if !stored.Valid || !strings.EqualFold(stored.String, key) {
+		return nil, 0, ErrNotFound
+	}
+	return u, kid.Int64, nil
 }
 
 // KoreaderProgress is a persisted KOReader sync document.

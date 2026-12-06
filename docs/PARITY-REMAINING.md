@@ -49,6 +49,18 @@ Migrations `000007`/`000008` add the required columns/tables.
 - **Metadata manage write-back** after consolidate/delete + path moves
 - Small UI API gaps: toggle locks, recalculate-match-scores no-op, metadata providers flags, bookdrop upload, audiobook-cover upload
 
+## Done in the parity-fix pass (vs upstream behavior, beyond route presence)
+- **DTO field names**: `Book.isPhysical` (was `physical`), `MagicShelf.isPublic` (was `publicShelf`); magic shelf save persists `isPublic`, and `GetMagicShelf` now allows public shelves (owner / public / admin) like upstream.
+- **Bulk book ops contract**: `PUT /books/personal-rating` accepts `{ids, rating}` and returns `[{bookId, personalRating}]`; `POST /books/reset-personal-rating` and `/books/reset-progress` accept a bare JSON array and return response lists; `reset-progress` honors `?type=BOOKLORE|KOREADER|KOBO` (per-type column reset, KOBO also clears `kobo_reading_state`) with bulk permission checks; `POST /books/status` returns `[{bookId, readStatus, readStatusModifiedTime, dateFinished}]` with bulk permission check and sets `read_status_modified`.
+- **`BookMetadata` DTO** extended to the full upstream field set (all provider IDs/ratings/review counts, `audiobookMetadata`/`comicMetadata`/`bookReviews`, `isFixedLayout`, `audiobookCoverUpdatedOn`, and all `*Locked` flags); `clearFlags` parsing covers all upstream fields and clears them in `metaapply.Apply`; null replaceMode with an empty incoming list no longer wipes categories/tags/moods.
+- **Shelf list** responses now include `bookCount`.
+- **Kobo**: `/v1/initialization` returns the full upstream `resources.json` with the 11 business routes rewritten to this server plus `image_host`/image templates and the `x-kobo-apitoken: e30=` header; `/v1/library/sync` paginates at 100 entries with `X-Kobo-Sync: continue`, emits `NewEntitlement` (with ReadingState) / `ChangedProductMetadata` / `ChangedEntitlement(removed)` and, on the final round, `ChangedReadingState` entries and shelf/magic-shelf `ChangedTag`s; `/v1/library/{id}/metadata` returns KoboBookMetadata-shaped list; `GET .../state` returns a real reading-state list (stored state or derived from web progress); `PUT .../state` persists device state and mirrors percent/status into `user_book_progress` (read status derived, never downgraded from READ); `/v1/auth/device` requires `UserKey` and returns AccessToken/RefreshToken/TrackingId; download advertises `EPUB3`/`EPUB3FL`/`KEPUB` per `koboSettings` (convertToKepub, fixed layout, CBX conversion) with real file sizes, and only converts to KEPUB when enabled and within `conversionLimitInMb` (non-EPUB/CBX → 400).
+- **OPDS**: Basic auth now tries the dedicated OPDS v2 user table first (upstream behavior) with per-user `sort_order` applied to catalog/recent, falling back to main accounts; main-account Basic and Bearer JWT remain supported.
+- **Scan**: rescan now soft-deletes books whose files disappeared (`SoftDeleteMissingFiles`), with offline-mount protection (inaccessible library path or zero files found ⇒ no deletion); hidden/temp/system files and directories (dotfiles, `.ignore`, `#recycle`, `@eaDir`, `.part/.tmp/.bak`, 0-byte) are skipped; CBZ scan reads `ComicInfo.xml` (title/series/number/summary/writer/publisher/genre/tags/date/pageCount/language/rating).
+- **Progress side effects**: `PUT /books/{id}/progress` derives `read_status` (READING >0%, READ ≥99.5%, READ never downgraded) and `date_finished`.
+- **KOReader**: auth requires an existing `koreader_user` row with matching `password_md5` and `sync_enabled=1` (no more auto-provisioning from arbitrary keys); `POST /api/koreader/users/create` returns 403 like upstream.
+- **WS**: `/user/queue/log` payload now includes `severity` (what the Angular client reads) alongside `level`.
+
 ## Done in this pass
 - **Sidecar bulk + import**
   - `POST /api/v1/books/{bookId}/sidecar/import`
@@ -81,6 +93,15 @@ Migrations `000007`/`000008` add the required columns/tables.
 - Real similar-book recommendations (still `[]`; no invented scores)
 - Public review download providers (still `[]`; no invented Goodreads ratings)
 - CBR convert success path lacks a hermetic RAR fixture test (skip path + CBZ rewrite covered; needs a real RAR sample for convert round-trip)
-- Full Spring-parity STOMP SEND / SockJS still intentionally omitted (current `/ws` satisfies the Angular client)
+- Full Spring-parity STOMP SEND / SockJS still intentionally omitted (current `/ws` satisfies the Angular client); `/topic/library-health` is not broadcast yet
 - Match-score recalculation is acknowledged but does not compute scores yet
-- OIDC backchannel `sid`-only logout is a no-op until logged-in OIDC sessions store `sid` (sub-based logout works)
+- OIDC backchannel `sid`-only logout is a no-op until logged-in OIDC sessions store `sid` (sub-based logout works); OIDC group→permission sync at login is CRUD-only, not applied from the groups claim
+- Audiobook folder coalescing (≥2 audio files in a directory → one folder-based book) and `BOOK_PER_FOLDER`/multi-format book grouping are still not implemented; each file imports as its own book
+- Scan-time metadata extraction still covers EPUB and CBZ(ComicInfo) only; PDF Info/XMP and audio ID3 are not parsed at import (write-back paths exist)
+- MagicShelf `filterJson` supports ~30 of upstream's ~58 rule fields; unknown operators currently pass (upstream semantics differ)
+- Metadata providers beyond Google/OpenLibrary/Goodreads/Kobo (Amazon, Hardcover, ComicVine, Douban, etc.) return empty lists
+- Bookmarks lack `positionMs/trackIndex/pageNumber/priority/version` columns (audiobook resume position not persisted)
+- KOReader PUT progress does not yet convert xpointer→CFI into epub progress or trigger cross-device sync; GET returns 200 empty progress instead of 404
+- Komga book DTO still lacks `mediaProfile`/`number`/`numberSort`/metadata locks; series DTO lacks full metadata; `/v2/users/me` roles are always `USER`
+- Audit log coverage is thinner than upstream (14 vs 52 audit points)
+- OPDS entries lack some dc:* / series-meta fields; cover links are emitted even without a cover

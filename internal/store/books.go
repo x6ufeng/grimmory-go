@@ -1073,6 +1073,72 @@ func (s *Store) BookLibraryIDs(ctx context.Context, bookIDs []int64) (map[int64]
 }
 
 // BookLibraryID returns the library for one book.
+// SoftDeleteMissingFiles marks book files (and books left with no live book
+// files) as deleted when their on-disk path is no longer present. Mirrors
+// upstream's rescan deletion handling.
+func (s *Store) SoftDeleteMissingFiles(ctx context.Context, libraryID int64, present map[string]bool) (int, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT bf.id, bf.file_path, bf.book_id FROM book_file bf
+		JOIN book b ON b.id=bf.book_id WHERE b.library_id=? AND b.deleted=0`, libraryID)
+	if err != nil {
+		return 0, err
+	}
+	type row struct {
+		fileID, bookID int64
+		path           string
+	}
+	var missing []row
+	var liveBooks = map[int64]bool{}
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.fileID, &r.path, &r.bookID); err == nil {
+			if present[r.path] {
+				liveBooks[r.bookID] = true
+			} else {
+				missing = append(missing, r)
+			}
+		}
+	}
+	rows.Close()
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, m := range missing {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM book_file WHERE id=?`, m.fileID); err != nil {
+			return 0, err
+		}
+	}
+	// Books with no remaining book files are soft-deleted.
+	var bookIDs []int64
+	brows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.id FROM book b
+		LEFT JOIN book_file bf ON bf.book_id=b.id AND bf.is_book=1
+		WHERE b.library_id=? AND b.deleted=0 AND bf.id IS NULL`, libraryID)
+	if err != nil {
+		return 0, err
+	}
+	for brows.Next() {
+		var id int64
+		if brows.Scan(&id) == nil {
+			bookIDs = append(bookIDs, id)
+		}
+	}
+	brows.Close()
+	if len(bookIDs) > 0 {
+		in, args := inClause(bookIDs)
+		if _, err := tx.ExecContext(ctx, `UPDATE book SET deleted=1, deleted_at=datetime('now') WHERE id IN (`+in+`)`, args...); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(missing) + len(bookIDs), nil
+}
+
 func (s *Store) BookLibraryID(ctx context.Context, bookID int64) (int64, error) {
 	var lib int64
 	err := s.DB.QueryRowContext(ctx, `SELECT library_id FROM book WHERE id=?`, bookID).Scan(&lib)

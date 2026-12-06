@@ -432,7 +432,11 @@ func (s *Server) opdsShelves(w http.ResponseWriter, r *http.Request) {
 func (s *Server) opdsRecent(w http.ResponseWriter, r *http.Request) {
 	u, _ := currentUser(r)
 	page, size := opdsPageParams(r)
-	books, _, err := s.Store.ListBooks(r.Context(), u.ID, nil, "", 0, 0, "addedOn,desc")
+	sort := "addedOn,desc"
+	if so := opdsSortOrder(r); so != "" {
+		sort = opdsOrderBy(so)
+	}
+	books, _, err := s.Store.ListBooks(r.Context(), u.ID, nil, "", 0, 0, sort)
 	if err != nil {
 		storeErr(w, err)
 		return

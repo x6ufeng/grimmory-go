@@ -296,9 +296,10 @@ type MetadataBatchProgress struct {
 	Review    bool   `json:"review"`
 }
 
-// BroadcastLog sends a UI log notification.
+// BroadcastLog sends a UI log notification. The Angular client reads
+// `severity`, so it is emitted alongside `level`.
 func (h *Hub) BroadcastLog(level, message string) {
 	h.BroadcastJSON("/user/queue/log", map[string]any{
-		"level": level, "message": message, "timestamp": time.Now().UTC().Format(time.RFC3339),
+		"level": level, "severity": level, "message": message, "timestamp": time.Now().UTC().Format(time.RFC3339),
 	})
 }

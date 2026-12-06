@@ -558,6 +558,16 @@ func (s *Store) DeleteAuthor(ctx context.Context, id int64) error {
 	return tx.Commit()
 }
 
+// OpdsUserSortOrder returns the sort_order preference of an OPDS v2 user.
+func (s *Store) OpdsUserSortOrder(ctx context.Context, username string) (string, bool) {
+	var so sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT sort_order FROM opds_user_v2 WHERE username=?`, username).Scan(&so)
+	if err != nil || !so.Valid || so.String == "" {
+		return "", false
+	}
+	return so.String, true
+}
+
 // OpdsUserIDByCredentials validates HTTP Basic credentials against OPDS users.
 func (s *Store) OpdsUserIDByCredentials(ctx context.Context, username, password string) (int64, bool) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, user_id, password_hash FROM opds_user_v2 WHERE username=?`, username)

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,6 +137,48 @@ func (s *Store) ShelfBookCount(ctx context.Context, shelfID int64) (int, error) 
 	return n, err
 }
 
+func (s *Store) ShelfBookIDs(ctx context.Context, shelfID int64) ([]int64, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT bsm.book_id FROM book_shelf_mapping bsm
+		JOIN book b ON b.id=bsm.book_id AND b.deleted=0 WHERE bsm.shelf_id=? ORDER BY bsm.book_id`, shelfID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err == nil {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
+}
+
+// ListKoboStates returns all stored Kobo reading states for a user.
+func (s *Store) ListKoboStates(ctx context.Context, userID int64) (map[int64]map[string]any, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT book_id, state_json FROM kobo_reading_state WHERE user_id=?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]map[string]any{}
+	for rows.Next() {
+		var id int64
+		var raw sql.NullString
+		if err := rows.Scan(&id, &raw); err != nil {
+			continue
+		}
+		if !raw.Valid {
+			continue
+		}
+		var st map[string]any
+		if json.Unmarshal([]byte(raw.String), &st) == nil {
+			out[id] = st
+		}
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListMagicShelves(ctx context.Context, userID int64) ([]model.MagicShelf, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, icon, icon_type, filter_json, is_public FROM magic_shelf WHERE user_id=? OR is_public=1`, userID)
 	if err != nil {
@@ -166,8 +209,9 @@ func (s *Store) ListMagicShelves(ctx context.Context, userID int64) ([]model.Mag
 func (s *Store) GetMagicShelf(ctx context.Context, id, userID int64) (*model.MagicShelf, error) {
 	var m model.MagicShelf
 	var icon, iconType, raw sql.NullString
-	err := s.DB.QueryRowContext(ctx, `SELECT id, name, icon, icon_type, filter_json FROM magic_shelf WHERE id=? AND user_id=?`, id, userID).
-		Scan(&m.ID, &m.Name, &icon, &iconType, &raw)
+	var pub bool
+	err := s.DB.QueryRowContext(ctx, `SELECT id, name, icon, icon_type, filter_json, is_public FROM magic_shelf WHERE id=? AND (user_id=? OR is_public=1)`, id, userID).
+		Scan(&m.ID, &m.Name, &icon, &iconType, &raw, &pub)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -175,25 +219,36 @@ func (s *Store) GetMagicShelf(ctx context.Context, id, userID int64) (*model.Mag
 		return nil, err
 	}
 	m.Icon, m.IconType = icon.String, iconType.String
+	m.Public = pub
 	if raw.Valid {
 		m.FilterJson = model.FilterJSON(raw.String)
 	}
 	return &m, nil
 }
 
-func (s *Store) SaveMagicShelf(ctx context.Context, userID int64, id *int64, name, icon, iconType string, filter any) (*model.MagicShelf, error) {
+func (s *Store) SaveMagicShelf(ctx context.Context, userID int64, id *int64, name, icon, iconType string, filter any, public *bool) (*model.MagicShelf, error) {
 	raw := filterToRaw(filter)
 	if id == nil {
-		res, err := s.DB.ExecContext(ctx, `INSERT INTO magic_shelf (user_id, name, icon, icon_type, filter_json) VALUES (?, ?, ?, ?, ?)`,
-			userID, name, emptyNil(icon), emptyNil(iconType), raw)
+		pub := false
+		if public != nil {
+			pub = *public
+		}
+		res, err := s.DB.ExecContext(ctx, `INSERT INTO magic_shelf (user_id, name, icon, icon_type, filter_json, is_public) VALUES (?, ?, ?, ?, ?, ?)`,
+			userID, name, emptyNil(icon), emptyNil(iconType), raw, pub)
 		if err != nil {
 			return nil, err
 		}
 		newID, _ := res.LastInsertId()
 		return s.GetMagicShelf(ctx, newID, userID)
 	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE magic_shelf SET name=?, icon=?, icon_type=?, filter_json=? WHERE id=? AND user_id=?`,
-		name, emptyNil(icon), emptyNil(iconType), raw, *id, userID)
+	setPub := ""
+	args := []any{name, emptyNil(icon), emptyNil(iconType), raw}
+	if public != nil {
+		setPub = ", is_public=?"
+		args = append(args, *public)
+	}
+	args = append(args, *id, userID)
+	_, err := s.DB.ExecContext(ctx, `UPDATE magic_shelf SET name=?, icon=?, icon_type=?, filter_json=?`+setPub+` WHERE id=? AND user_id=?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -248,31 +303,103 @@ func (s *Store) UpsertProgress(ctx context.Context, userID int64, req model.Read
 	if req.DateFinished != nil && *req.DateFinished != "" {
 		finished = *req.DateFinished
 	}
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO user_book_progress (user_id, book_id, last_read_time, date_finished, pdf_progress_json, epub_progress_json, cbx_progress_json, audiobook_progress_json)
-		VALUES (?, ?, datetime('now'), ?, ?, ?, ?, ?)
+	// Derive read status from progress like upstream (no downgrade from READ).
+	now := time.Now().UTC().Format(time.RFC3339)
+	status, statusChanged := deriveReadStatus(req, finished)
+	if statusChanged && finished == nil && strings.EqualFold(status, "READ") {
+		finished = now
+	}
+	var statusVal any
+	if statusChanged {
+		statusVal = status
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO user_book_progress (user_id, book_id, last_read_time, date_finished, read_status, pdf_progress_json, epub_progress_json, cbx_progress_json, audiobook_progress_json)
+		VALUES (?, ?, datetime('now'), ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(user_id, book_id) DO UPDATE SET
 			last_read_time=datetime('now'),
 			date_finished=COALESCE(excluded.date_finished, user_book_progress.date_finished),
+			read_status=CASE WHEN user_book_progress.read_status='READ' THEN 'READ' ELSE COALESCE(excluded.read_status, user_book_progress.read_status) END,
+			read_status_modified=CASE WHEN excluded.read_status IS NOT NULL AND user_book_progress.read_status IS NOT excluded.read_status THEN ? ELSE user_book_progress.read_status_modified END,
 			pdf_progress_json=COALESCE(excluded.pdf_progress_json, user_book_progress.pdf_progress_json),
 			epub_progress_json=COALESCE(excluded.epub_progress_json, user_book_progress.epub_progress_json),
 			cbx_progress_json=COALESCE(excluded.cbx_progress_json, user_book_progress.cbx_progress_json),
 			audiobook_progress_json=COALESCE(excluded.audiobook_progress_json, user_book_progress.audiobook_progress_json)`,
-		userID, req.BookID, finished, jsonOrNil(pdf), jsonOrNil(epub), jsonOrNil(cbx), jsonOrNil(audio))
+		userID, req.BookID, finished, statusVal, jsonOrNil(pdf), jsonOrNil(epub), jsonOrNil(cbx), jsonOrNil(audio), now)
 	return err
 }
 
+// deriveReadStatus infers READ/READING from reported progress percentages.
+func deriveReadStatus(req model.ReadProgressRequest, finished any) (string, bool) {
+	if finished != nil {
+		return "READ", true
+	}
+	pct := progressPercentOf(req.FileProgress)
+	if pct == nil {
+		pct = progressPercentOf(req.EpubProgress)
+	}
+	if pct == nil {
+		pct = progressPercentOf(req.PdfProgress)
+	}
+	if pct == nil {
+		pct = progressPercentOf(req.CbxProgress)
+	}
+	if pct == nil {
+		pct = progressPercentOf(req.AudiobookProgress)
+	}
+	if pct == nil {
+		return "", false
+	}
+	if *pct >= 99.5 {
+		return "READ", true
+	}
+	if *pct > 0 {
+		return "READING", true
+	}
+	return "", false
+}
+
+func progressPercentOf(m map[string]any) *float64 {
+	if m == nil {
+		return nil
+	}
+	for _, k := range []string{"percentage", "progressPercent", "percent", "progress"} {
+		if v, ok := m[k]; ok {
+			switch f := v.(type) {
+			case float64:
+				v := f
+				if v <= 1.0 && k != "progressPercent" {
+					v = f * 100
+				}
+				return &v
+			case string:
+				if p, err := strconv.ParseFloat(f, 64); err == nil {
+					if p <= 1.0 && k != "progressPercent" {
+						p *= 100
+					}
+					return &p
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Store) SetReadStatus(ctx context.Context, userID int64, bookIDs []int64, status string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
 	for _, id := range bookIDs {
 		var finished any
-		if strings.EqualFold(status, "FINISHED") || strings.EqualFold(status, "READ") {
-			finished = time.Now().UTC().Format(time.RFC3339)
+		if strings.EqualFold(status, "READ") {
+			finished = now
 		}
-		if _, err := s.DB.ExecContext(ctx, `INSERT INTO user_book_progress (user_id, book_id, read_status, date_finished)
-			VALUES (?, ?, ?, ?)
+		if _, err := s.DB.ExecContext(ctx, `INSERT INTO user_book_progress (user_id, book_id, read_status, read_status_modified, date_finished)
+			VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT(user_id, book_id) DO UPDATE SET
 				read_status=excluded.read_status,
-				date_finished=COALESCE(excluded.date_finished, user_book_progress.date_finished)`,
-			userID, id, status, finished); err != nil {
+				read_status_modified=excluded.read_status_modified,
+				date_finished=CASE WHEN excluded.date_finished IS NOT NULL THEN excluded.date_finished
+					WHEN excluded.read_status='UNREAD' THEN NULL
+					ELSE user_book_progress.date_finished END`,
+			userID, id, status, now, finished); err != nil {
 			return err
 		}
 	}
@@ -286,16 +413,53 @@ func (s *Store) SetPersonalRating(ctx context.Context, userID, bookID int64, rat
 }
 
 func (s *Store) ResetProgress(ctx context.Context, userID int64, bookIDs []int64) error {
+	_, err := s.ResetProgressTyped(ctx, userID, bookIDs, "BOOKLORE")
+	return err
+}
+
+// ResetProgressTyped resets reading progress of the given type and reports,
+// per book ID, whether a progress row existed before the reset (mirrors
+// upstream's readStatusModifiedTime semantics).
+func (s *Store) ResetProgressTyped(ctx context.Context, userID int64, bookIDs []int64, typ string) (map[int64]bool, error) {
+	had := map[int64]bool{}
 	if len(bookIDs) == 0 {
-		return nil
+		return had, nil
 	}
 	in, args := inClause(bookIDs)
-	args = append([]any{userID}, args...)
-	_, err := s.DB.ExecContext(ctx, `UPDATE user_book_progress SET last_read_time=NULL, date_finished=NULL, read_status=NULL,
-		pdf_progress_json=NULL, epub_progress_json=NULL, cbx_progress_json=NULL, audiobook_progress_json=NULL,
-		koreader_progress_json=NULL, kobo_progress_json=NULL, progress_percent=NULL
-		WHERE user_id=? AND book_id IN (`+in+`)`, args...)
-	return err
+	qargs := append([]any{userID}, args...)
+	rows, err := s.DB.QueryContext(ctx, `SELECT book_id FROM user_book_progress WHERE user_id=? AND book_id IN (`+in+`)`, qargs...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err == nil {
+			had[id] = true
+		}
+	}
+	rows.Close()
+
+	var set string
+	switch strings.ToUpper(typ) {
+	case "KOREADER":
+		set = `koreader_progress_json=NULL`
+	case "KOBO":
+		set = `kobo_progress_json=NULL`
+	default: // BOOKLORE
+		set = `last_read_time=NULL, date_finished=NULL, read_status=NULL, read_status_modified=NULL,
+			pdf_progress_json=NULL, epub_progress_json=NULL, cbx_progress_json=NULL, audiobook_progress_json=NULL,
+			progress_percent=NULL`
+	}
+	args2 := append([]any{userID}, args...)
+	if _, err := s.DB.ExecContext(ctx, `UPDATE user_book_progress SET `+set+` WHERE user_id=? AND book_id IN (`+in+`)`, args2...); err != nil {
+		return nil, err
+	}
+	if strings.ToUpper(typ) == "KOBO" {
+		if _, err := s.DB.ExecContext(ctx, `DELETE FROM kobo_reading_state WHERE book_id IN (`+in+`)`, args...); err != nil {
+			return nil, err
+		}
+	}
+	return had, nil
 }
 
 func jsonOrNil(v any) any {
@@ -913,7 +1077,45 @@ func (s *Store) UserByKoboToken(ctx context.Context, token string) (int64, error
 func (s *Store) SaveKoboState(ctx context.Context, userID, bookID int64, state any) error {
 	raw, _ := json.Marshal(state)
 	_, err := s.DB.ExecContext(ctx, `INSERT INTO kobo_reading_state (user_id, book_id, state_json) VALUES (?, ?, ?)
-		ON CONFLICT(user_id, book_id) DO UPDATE SET state_json=excluded.state_json`, userID, bookID, string(raw))
+		ON CONFLICT(user_id, book_id) DO UPDATE SET state_json=excluded.state_json, updated_at=datetime('now')`, userID, bookID, string(raw))
+	return err
+}
+
+func (s *Store) GetKoboState(ctx context.Context, userID, bookID int64) (map[string]any, error) {
+	var raw sql.NullString
+	err := s.DB.QueryRowContext(ctx, `SELECT state_json FROM kobo_reading_state WHERE user_id=? AND book_id=?`, userID, bookID).Scan(&raw)
+	if err == sql.ErrNoRows || !raw.Valid {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(raw.String), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SaveKoboProgress mirrors a device-reported Kobo reading state into the
+// unified user_book_progress row so web reader / KOReader / stats see it.
+func (s *Store) SaveKoboProgress(ctx context.Context, userID, bookID int64, progress any, readStatus string, percent float64) error {
+	raw, _ := json.Marshal(progress)
+	now := time.Now().UTC().Format(time.RFC3339)
+	var finished any
+	if strings.EqualFold(readStatus, "READ") {
+		finished = now
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO user_book_progress (user_id, book_id, kobo_progress_json, progress_percent, read_status, read_status_modified, last_read_time, date_finished)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(user_id, book_id) DO UPDATE SET
+			kobo_progress_json=excluded.kobo_progress_json,
+			progress_percent=excluded.progress_percent,
+			read_status=excluded.read_status,
+			read_status_modified=excluded.read_status_modified,
+			last_read_time=excluded.last_read_time,
+			date_finished=COALESCE(excluded.date_finished, user_book_progress.date_finished)`,
+		userID, bookID, string(raw), percent, readStatus, now, now, finished)
 	return err
 }
 

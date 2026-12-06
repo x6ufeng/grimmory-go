@@ -54,10 +54,30 @@ func LibraryWithProgress(ctx context.Context, st *store.Store, layout storage.La
 		lpID int64
 	}
 	var items []item
+	present := map[string]bool{}
+	pathAccessible := true
 	for _, p := range lib.Paths {
 		lpID := p.ID
+		if _, err := os.Stat(p.Path); err != nil {
+			// Library path offline: never delete its books on rescan.
+			pathAccessible = false
+			slog.Warn("library path not accessible, skipping deletion pass for it", "path", p.Path, "err", err)
+			continue
+		}
 		_ = filepath.WalkDir(p.Path, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if shouldIgnoreDir(d.Name()) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if shouldIgnoreFile(d.Name()) {
+				return nil
+			}
+			if fi, err := d.Info(); err == nil && fi.Size() == 0 {
 				return nil
 			}
 			ext := strings.ToLower(filepath.Ext(path))
@@ -68,6 +88,8 @@ func LibraryWithProgress(ctx context.Context, st *store.Store, layout storage.La
 			if len(allowed) > 0 && !allowed[typ] && !allowed[strings.TrimPrefix(ext, ".")] {
 				return nil
 			}
+			abs, _ := filepath.Abs(path)
+			present[abs] = true
 			items = append(items, item{path: path, lpID: lpID})
 			return nil
 		})
@@ -96,7 +118,47 @@ func LibraryWithProgress(ctx context.Context, st *store.Store, layout storage.La
 			progress(processed, total, title, id, imported)
 		}
 	}
+	// Deletion pass: soft-delete books whose files vanished from disk.
+	// Guard: never run when no files were found at all (protects against an
+	// offline mount wiping the library).
+	if pathAccessible && total > 0 {
+		if removed, err := st.SoftDeleteMissingFiles(ctx, libraryID, present); err != nil {
+			slog.Warn("deletion pass failed", "library", libraryID, "err", err)
+		} else if removed > 0 {
+			slog.Info("soft-deleted missing books", "library", libraryID, "count", removed)
+		}
+	}
 	return res, nil
+}
+
+var tempFileExts = map[string]bool{
+	".part": true, ".tmp": true, ".bak": true, ".crdownload": true,
+	".download": true, ".partial": true, ".swp": true, ".DS_Store": true,
+}
+
+var ignoredDirs = map[string]bool{
+	".ignore": true, "#recycle": true, "@eadir": true, ".caltrash": true,
+	"$recycle.bin": true, ".git": true, ".stfolder": true, "system volume information": true,
+}
+
+func shouldIgnoreDir(name string) bool {
+	n := strings.ToLower(name)
+	if strings.HasPrefix(n, ".") {
+		return true
+	}
+	return ignoredDirs[n]
+}
+
+func shouldIgnoreFile(name string) bool {
+	n := strings.ToLower(name)
+	if strings.HasPrefix(n, ".") {
+		return true
+	}
+	if tempFileExts[n] {
+		return true
+	}
+	ext := strings.ToLower(filepath.Ext(n))
+	return tempFileExts[ext]
 }
 
 func ImportOne(ctx context.Context, st *store.Store, layout storage.Layout, libraryID int64, libraryPathID *int64, path string) (int64, error) {

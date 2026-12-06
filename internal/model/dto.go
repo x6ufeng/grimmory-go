@@ -301,7 +301,7 @@ type Book struct {
 	LibraryPath        *LibraryPath  `json:"libraryPath,omitempty"`
 	AlternativeFormats []BookFile    `json:"alternativeFormats,omitempty"`
 	SupplementaryFiles []BookFile    `json:"supplementaryFiles,omitempty"`
-	IsPhysical         *bool         `json:"physical,omitempty"`
+	IsPhysical         *bool         `json:"isPhysical,omitempty"`
 	SeriesBookIds      []int64       `json:"seriesBookIds,omitempty"`
 }
 
@@ -324,14 +324,32 @@ type BookMetadata struct {
 	OpenlibraryID    string   `json:"openlibraryId,omitempty"`
 	Asin             string   `json:"asin,omitempty"`
 	AmazonRating     *float64 `json:"amazonRating,omitempty"`
+	AmazonReviews    *int     `json:"amazonReviewCount,omitempty"`
 	GoodreadsID      string   `json:"goodreadsId,omitempty"`
+	ComicvineID      string   `json:"comicvineId,omitempty"`
 	GoodreadsRating  *float64 `json:"goodreadsRating,omitempty"`
 	GoodreadsReviews *int     `json:"goodreadsReviewCount,omitempty"`
 	GoogleID         string   `json:"googleId,omitempty"`
 	HardcoverID      string   `json:"hardcoverId,omitempty"`
+	HardcoverBookID  string   `json:"hardcoverBookId,omitempty"`
+	HardcoverRating  *float64 `json:"hardcoverRating,omitempty"`
+	HardcoverReviews *int     `json:"hardcoverReviewCount,omitempty"`
 	DoubanID         string   `json:"doubanId,omitempty"`
+	DoubanRating     *float64 `json:"doubanRating,omitempty"`
+	DoubanReviews    *int     `json:"doubanReviewCount,omitempty"`
+	LubimyczytacID   string   `json:"lubimyczytacId,omitempty"`
+	LubimyczytacRate *float64 `json:"lubimyczytacRating,omitempty"`
+	RanobedbID       string   `json:"ranobedbId,omitempty"`
+	RanobedbRating   *float64 `json:"ranobedbRating,omitempty"`
+	AudibleID        string   `json:"audibleId,omitempty"`
+	AudibleRating    *float64 `json:"audibleRating,omitempty"`
+	AudibleReviews   *int     `json:"audibleReviewCount,omitempty"`
+	ApplebooksID     string   `json:"applebooksId,omitempty"`
+	ApplebooksRating *float64 `json:"applebooksRating,omitempty"`
+	ApplebooksRvw    *int     `json:"applebooksReviewCount,omitempty"`
 	ExternalURL      string   `json:"externalUrl,omitempty"`
 	CoverUpdatedOn   *string  `json:"coverUpdatedOn,omitempty"`
+	AudioCoverUpdOn  *string  `json:"audiobookCoverUpdatedOn,omitempty"`
 	Authors          []string `json:"authors,omitempty"`
 	Categories       []string `json:"categories,omitempty"`
 	Moods            []string `json:"moods,omitempty"`
@@ -340,12 +358,63 @@ type BookMetadata struct {
 	ContentRating    string   `json:"contentRating,omitempty"`
 	Provider         string   `json:"provider,omitempty"`
 	ThumbnailURL     string   `json:"thumbnailUrl,omitempty"`
+	BookReviews      []any    `json:"bookReviews,omitempty"`
 	Rating           *float64 `json:"rating,omitempty"`
-	TitleLocked      *bool    `json:"titleLocked,omitempty"`
-	AuthorsLocked    *bool    `json:"authorsLocked,omitempty"`
-	CategoriesLocked *bool    `json:"categoriesLocked,omitempty"`
-	TagsLocked       *bool    `json:"tagsLocked,omitempty"`
-	CoverLocked      *bool    `json:"coverLocked,omitempty"`
+	IsFixedLayout    *bool    `json:"isFixedLayout,omitempty"`
+	AudiobookMeta    any      `json:"audiobookMetadata,omitempty"`
+	ComicMeta        any      `json:"comicMetadata,omitempty"`
+
+	AllMetadataLocked        *bool `json:"allMetadataLocked,omitempty"`
+	TitleLocked              *bool `json:"titleLocked,omitempty"`
+	SubtitleLocked           *bool `json:"subtitleLocked,omitempty"`
+	PublisherLocked          *bool `json:"publisherLocked,omitempty"`
+	PublishedDateLocked      *bool `json:"publishedDateLocked,omitempty"`
+	DescriptionLocked        *bool `json:"descriptionLocked,omitempty"`
+	SeriesNameLocked         *bool `json:"seriesNameLocked,omitempty"`
+	SeriesNumberLocked       *bool `json:"seriesNumberLocked,omitempty"`
+	SeriesTotalLocked        *bool `json:"seriesTotalLocked,omitempty"`
+	Isbn13Locked             *bool `json:"isbn13Locked,omitempty"`
+	Isbn10Locked             *bool `json:"isbn10Locked,omitempty"`
+	OpenlibraryIDLocked      *bool `json:"openlibraryIdLocked,omitempty"`
+	AsinLocked               *bool `json:"asinLocked,omitempty"`
+	GoodreadsIDLocked        *bool `json:"goodreadsIdLocked,omitempty"`
+	ComicvineIDLocked        *bool `json:"comicvineIdLocked,omitempty"`
+	HardcoverIDLocked        *bool `json:"hardcoverIdLocked,omitempty"`
+	HardcoverBookIDLocked    *bool `json:"hardcoverBookIdLocked,omitempty"`
+	DoubanIDLocked           *bool `json:"doubanIdLocked,omitempty"`
+	GoogleIDLocked           *bool `json:"googleIdLocked,omitempty"`
+	PageCountLocked          *bool `json:"pageCountLocked,omitempty"`
+	LanguageLocked           *bool `json:"languageLocked,omitempty"`
+	AmazonRatingLocked       *bool `json:"amazonRatingLocked,omitempty"`
+	AmazonReviewsLocked      *bool `json:"amazonReviewCountLocked,omitempty"`
+	GoodreadsRatingLocked    *bool `json:"goodreadsRatingLocked,omitempty"`
+	GoodreadsReviewsLocked   *bool `json:"goodreadsReviewCountLocked,omitempty"`
+	HardcoverRatingLocked    *bool `json:"hardcoverRatingLocked,omitempty"`
+	HardcoverReviewsLocked   *bool `json:"hardcoverReviewCountLocked,omitempty"`
+	DoubanRatingLocked       *bool `json:"doubanRatingLocked,omitempty"`
+	DoubanReviewsLocked      *bool `json:"doubanReviewCountLocked,omitempty"`
+	LubimyczytacIDLocked     *bool `json:"lubimyczytacIdLocked,omitempty"`
+	LubimyczytacRateLocked   *bool `json:"lubimyczytacRatingLocked,omitempty"`
+	RanobedbIDLocked         *bool `json:"ranobedbIdLocked,omitempty"`
+	RanobedbRatingLocked     *bool `json:"ranobedbRatingLocked,omitempty"`
+	AudibleIDLocked          *bool `json:"audibleIdLocked,omitempty"`
+	AudibleRatingLocked      *bool `json:"audibleRatingLocked,omitempty"`
+	AudibleReviewsLocked     *bool `json:"audibleReviewCountLocked,omitempty"`
+	ApplebooksIDLocked       *bool `json:"applebooksIdLocked,omitempty"`
+	ApplebooksRatingLocked   *bool `json:"applebooksRatingLocked,omitempty"`
+	ApplebooksRvwLocked      *bool `json:"applebooksReviewCountLocked,omitempty"`
+	ExternalURLLocked        *bool `json:"externalUrlLocked,omitempty"`
+	CoverLocked              *bool `json:"coverLocked,omitempty"`
+	AudiobookCoverLocked     *bool `json:"audiobookCoverLocked,omitempty"`
+	AuthorsLocked            *bool `json:"authorsLocked,omitempty"`
+	CategoriesLocked         *bool `json:"categoriesLocked,omitempty"`
+	MoodsLocked              *bool `json:"moodsLocked,omitempty"`
+	TagsLocked               *bool `json:"tagsLocked,omitempty"`
+	ReviewsLocked            *bool `json:"reviewsLocked,omitempty"`
+	NarratorLocked           *bool `json:"narratorLocked,omitempty"`
+	AbridgedLocked           *bool `json:"abridgedLocked,omitempty"`
+	AgeRatingLocked          *bool `json:"ageRatingLocked,omitempty"`
+	ContentRatingLocked      *bool `json:"contentRatingLocked,omitempty"`
 }
 
 type Shelf struct {
@@ -356,6 +425,7 @@ type Shelf struct {
 	UserID      int64  `json:"userId,omitempty"`
 	Sort        any    `json:"sort,omitempty"`
 	PublicShelf bool   `json:"publicShelf"`
+	BookCount   *int   `json:"bookCount,omitempty"`
 }
 
 // FilterJSON stores a magic-shelf GroupRule tree. The Angular client sends and
@@ -389,7 +459,7 @@ type MagicShelf struct {
 	Icon       string     `json:"icon,omitempty"`
 	IconType   string     `json:"iconType,omitempty"`
 	FilterJson FilterJSON `json:"filterJson"`
-	Public     bool       `json:"publicShelf"`
+	Public     bool       `json:"isPublic"`
 }
 
 type ReadProgressRequest struct {

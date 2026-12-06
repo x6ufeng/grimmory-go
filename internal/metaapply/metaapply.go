@@ -23,9 +23,19 @@ type ClearFlags struct {
 	Title, Subtitle, Publisher, PublishedDate, Description bool
 	SeriesName, SeriesNumber, SeriesTotal                  bool
 	Isbn13, Isbn10, OpenlibraryID, Asin, GoodreadsID       bool
-	GoogleID, HardcoverID, PageCount, Language             bool
+	ComicvineID, HardcoverID, HardcoverBookID              bool
+	GoogleID, PageCount, Language                          bool
+	AmazonRating, AmazonReviews                            bool
+	GoodreadsRating, GoodreadsReviews                     bool
+	HardcoverRating, HardcoverReviews                      bool
+	DoubanID, DoubanRating, DoubanReviews                  bool
+	LubimyczytacID, LubimyczytacRating                     bool
+	RanobedbID, RanobedbRating                             bool
+	AudibleID, AudibleRating, AudibleReviews               bool
+	ApplebooksID, ApplebooksRating, ApplebooksReviews      bool
 	Authors, Categories, Moods, Tags                       bool
-	Narrator, Abridged, Cover                              bool
+	Narrator, Abridged, Cover, AudiobookCover, Reviews     bool
+	AgeRating, ContentRating                               bool
 }
 
 // Options are query/body controls from PUT .../metadata.
@@ -110,23 +120,46 @@ func Apply(current, incoming model.BookMetadata, locks Locks, opt Options) model
 	setStr(false, opt.Clear.OpenlibraryID, &out.OpenlibraryID, incoming.OpenlibraryID)
 	setStr(false, opt.Clear.Asin, &out.Asin, incoming.Asin)
 	setStr(false, opt.Clear.GoodreadsID, &out.GoodreadsID, incoming.GoodreadsID)
+	setStr(false, opt.Clear.ComicvineID, &out.ComicvineID, incoming.ComicvineID)
 	setStr(false, opt.Clear.GoogleID, &out.GoogleID, incoming.GoogleID)
 	setStr(false, opt.Clear.HardcoverID, &out.HardcoverID, incoming.HardcoverID)
+	setStr(false, opt.Clear.HardcoverBookID, &out.HardcoverBookID, incoming.HardcoverBookID)
+	setStr(false, opt.Clear.DoubanID, &out.DoubanID, incoming.DoubanID)
+	setStr(false, opt.Clear.LubimyczytacID, &out.LubimyczytacID, incoming.LubimyczytacID)
+	setStr(false, opt.Clear.RanobedbID, &out.RanobedbID, incoming.RanobedbID)
+	setStr(false, opt.Clear.AudibleID, &out.AudibleID, incoming.AudibleID)
+	setStr(false, opt.Clear.ApplebooksID, &out.ApplebooksID, incoming.ApplebooksID)
 	setInt(locks.PageCount, opt.Clear.PageCount, &out.PageCount, incoming.PageCount)
 	setStr(false, opt.Clear.Narrator, &out.Narrator, incoming.Narrator)
+	setStr(false, opt.Clear.ContentRating, &out.ContentRating, incoming.ContentRating)
 	if !locks.Narrator && opt.Clear.Abridged {
 		out.Abridged = nil
 	} else if incoming.Abridged != nil && !locks.Narrator {
 		applyBool(&out.Abridged, incoming.Abridged, opt.ReplaceMode)
 	}
+	setInt(false, opt.Clear.AgeRating, &out.AgeRating, incoming.AgeRating)
 	if incoming.ExternalURL != "" {
 		applyString(&out.ExternalURL, incoming.ExternalURL, opt.ReplaceMode)
 	}
-	if incoming.GoodreadsRating != nil {
-		applyFloat(&out.GoodreadsRating, incoming.GoodreadsRating, opt.ReplaceMode)
+	setFloat(false, opt.Clear.AmazonRating, &out.AmazonRating, incoming.AmazonRating)
+	setInt(false, opt.Clear.AmazonReviews, &out.AmazonReviews, incoming.AmazonReviews)
+	setFloat(false, opt.Clear.GoodreadsRating, &out.GoodreadsRating, incoming.GoodreadsRating)
+	setInt(false, opt.Clear.GoodreadsReviews, &out.GoodreadsReviews, incoming.GoodreadsReviews)
+	setFloat(false, opt.Clear.HardcoverRating, &out.HardcoverRating, incoming.HardcoverRating)
+	setInt(false, opt.Clear.HardcoverReviews, &out.HardcoverReviews, incoming.HardcoverReviews)
+	setFloat(false, opt.Clear.DoubanRating, &out.DoubanRating, incoming.DoubanRating)
+	setInt(false, opt.Clear.DoubanReviews, &out.DoubanReviews, incoming.DoubanReviews)
+	setFloat(false, opt.Clear.LubimyczytacRating, &out.LubimyczytacRate, incoming.LubimyczytacRate)
+	setFloat(false, opt.Clear.RanobedbRating, &out.RanobedbRating, incoming.RanobedbRating)
+	setFloat(false, opt.Clear.AudibleRating, &out.AudibleRating, incoming.AudibleRating)
+	setInt(false, opt.Clear.AudibleReviews, &out.AudibleReviews, incoming.AudibleReviews)
+	setFloat(false, opt.Clear.ApplebooksRating, &out.ApplebooksRating, incoming.ApplebooksRating)
+	setInt(false, opt.Clear.ApplebooksReviews, &out.ApplebooksRvw, incoming.ApplebooksRvw)
+	if opt.Clear.AudiobookCover {
+		out.AudioCoverUpdOn = nil
 	}
-	if incoming.GoodreadsReviews != nil {
-		applyInt(&out.GoodreadsReviews, incoming.GoodreadsReviews, opt.ReplaceMode)
+	if opt.Clear.Reviews {
+		out.BookReviews = nil
 	}
 	if incoming.ThumbnailURL != "" {
 		out.ThumbnailURL = incoming.ThumbnailURL
@@ -195,7 +228,11 @@ func mergeList(cur, neu []string, locked, clear, merge bool, mode ReplaceMode) [
 		}
 		return clean
 	default:
-		// Java null mode: if provided (including empty after parse), set; merge when merge flag.
+		// Java null mode: an empty incoming list leaves the current value
+		// untouched (no clearing); otherwise replace or merge.
+		if len(clean) == 0 {
+			return cur
+		}
 		if merge {
 			return union(cur, clean)
 		}
@@ -337,10 +374,31 @@ func ParseClearFlags(m map[string]any) ClearFlags {
 	c.OpenlibraryID = flag("openlibraryId")
 	c.Asin = flag("asin")
 	c.GoodreadsID = flag("goodreadsId")
+	c.ComicvineID = flag("comicvineId")
 	c.GoogleID = flag("googleId")
 	c.HardcoverID = flag("hardcoverId")
+	c.HardcoverBookID = flag("hardcoverBookId")
 	c.PageCount = flag("pageCount")
 	c.Language = flag("language")
+	c.AmazonRating = flag("amazonRating")
+	c.AmazonReviews = flag("amazonReviewCount")
+	c.GoodreadsRating = flag("goodreadsRating")
+	c.GoodreadsReviews = flag("goodreadsReviewCount")
+	c.HardcoverRating = flag("hardcoverRating")
+	c.HardcoverReviews = flag("hardcoverReviewCount")
+	c.DoubanID = flag("doubanId")
+	c.DoubanRating = flag("doubanRating")
+	c.DoubanReviews = flag("doubanReviewCount")
+	c.LubimyczytacID = flag("lubimyczytacId")
+	c.LubimyczytacRating = flag("lubimyczytacRating")
+	c.RanobedbID = flag("ranobedbId")
+	c.RanobedbRating = flag("ranobedbRating")
+	c.AudibleID = flag("audibleId")
+	c.AudibleRating = flag("audibleRating")
+	c.AudibleReviews = flag("audibleReviewCount")
+	c.ApplebooksID = flag("applebooksId")
+	c.ApplebooksRating = flag("applebooksRating")
+	c.ApplebooksReviews = flag("applebooksReviewCount")
 	c.Authors = flag("authors")
 	c.Categories = flag("categories")
 	c.Moods = flag("moods")
@@ -348,6 +406,10 @@ func ParseClearFlags(m map[string]any) ClearFlags {
 	c.Narrator = flag("narrator")
 	c.Abridged = flag("abridged")
 	c.Cover = flag("cover")
+	c.AudiobookCover = flag("audiobookCover")
+	c.Reviews = flag("reviews")
+	c.AgeRating = flag("ageRating")
+	c.ContentRating = flag("contentRating")
 	return c
 }
 

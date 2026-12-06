@@ -97,8 +97,9 @@ func (s *Server) convertKepub(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// koboDownload serves KEPUB for EPUB sources so Kobo devices get the
-// Kobo-optimized file; other formats are streamed as-is.
+// koboDownload mirrors upstream BookDownloadService: EPUB sources are served
+// as KEPUB only when convertToKepub is enabled and the file is within the
+// conversion size limit; other formats are rejected with 400 for Kobo devices.
 func (s *Server) koboDownload(w http.ResponseWriter, r *http.Request) {
 	id, err := pathInt64(r, "bookId")
 	if err != nil {
@@ -110,20 +111,39 @@ func (s *Server) koboDownload(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	if kepub.IsEPUB(f.FilePath) && !kepub.AlreadyKepub(f.FilePath) {
-		out, err := s.ensureKepub(id, f.FilePath, "")
-		if err != nil {
+	ks := s.getKoboSettings(r)
+	ext := strings.ToUpper(strings.TrimPrefix(filepath.Ext(f.FilePath), "."))
+	isEpub := ext == "EPUB" || kepub.IsEPUB(f.FilePath)
+	isCbx := ext == "CBZ" || ext == "CBR" || ext == "CB7"
+	if isEpub {
+		b, berr := s.Store.GetBook(r.Context(), id, 0)
+		fixedLayout := berr == nil && b != nil && b.Metadata != nil && b.Metadata.IsFixedLayout != nil && *b.Metadata.IsFixedLayout
+		if !fixedLayout && ks.ConvertToKepub && withinLimit(f.FileSizeKb, int64(ks.ConversionLimitInMb)) && !kepub.AlreadyKepub(f.FilePath) {
+			out, cerr := s.ensureKepub(id, f.FilePath, "")
+			if cerr == nil {
+				name := strings.TrimSuffix(filepath.Base(f.FileName), filepath.Ext(f.FileName)) + ".kepub.epub"
+				w.Header().Set("Content-Type", "application/epub+zip")
+				w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
+				http.ServeFile(w, r, out)
+				return
+			}
 			// Fall back to the original EPUB rather than failing the device sync.
-			http.ServeFile(w, r, f.FilePath)
-			return
 		}
-		name := strings.TrimSuffix(filepath.Base(f.FileName), filepath.Ext(f.FileName)) + ".kepub.epub"
-		w.Header().Set("Content-Type", "application/epub+zip")
-		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
-		http.ServeFile(w, r, out)
+		http.ServeFile(w, r, f.FilePath)
 		return
 	}
-	s.downloadBook(w, r)
+	if isCbx && ks.ConvertCbxToEpub && withinLimit(f.FileSizeKb, int64(ks.ConversionLimitInMbForCbx)) {
+		writeErr(w, 400, "CBX to EPUB conversion is not available for this book")
+		return
+	}
+	writeErr(w, 400, "Book format is not supported for Kobo download")
+}
+
+func withinLimit(sizeKb *int64, limitMb int64) bool {
+	if sizeKb == nil {
+		return true
+	}
+	return *sizeKb <= limitMb*1024
 }
 
 func (s *Server) epubNav(w http.ResponseWriter, r *http.Request) {

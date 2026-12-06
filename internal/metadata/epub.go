@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -257,6 +258,30 @@ func findZipEntry(zr *zip.ReadCloser, opfPath, href string) *zip.File {
 	return nil
 }
 
+// comicInfo mirrors the ComicInfo.xml schema used by CBZ comics.
+type comicInfo struct {
+	XMLName             xml.Name `xml:"ComicInfo"`
+	Title               string   `xml:"Title"`
+	Series              string   `xml:"Series"`
+	Number              string   `xml:"Number"`
+	Count               string   `xml:"Count"`
+	Summary             string   `xml:"Summary"`
+	Writer              string   `xml:"Writer"`
+	Publisher           string   `xml:"Publisher"`
+	Genre               string   `xml:"Genre"`
+	Tags                string   `xml:"Tags"`
+	Year                string   `xml:"Year"`
+	Month               string   `xml:"Month"`
+	Day                 string   `xml:"Day"`
+	PageCount           string   `xml:"PageCount"`
+	LanguageISO         string   `xml:"LanguageISO"`
+	AgeRating           string   `xml:"AgeRating"`
+	CommunityRating     string   `xml:"CommunityRating"`
+	AlternateSeries     string   `xml:"AlternateSeries"`
+	StoryArc            string   `xml:"StoryArc"`
+	SeriesGroup         string   `xml:"SeriesGroup"`
+}
+
 func parseCBZ(filePath string) (Info, error) {
 	info := Info{Title: titleFromPath(filePath), Provider: "file"}
 	zr, err := zip.OpenReader(filePath)
@@ -265,8 +290,16 @@ func parseCBZ(filePath string) (Info, error) {
 	}
 	defer zr.Close()
 	var first string
+	var comic *comicInfo
 	for _, f := range zr.File {
 		n := strings.ToLower(f.Name)
+		if n == "comicinfo.xml" && comic == nil {
+			var ci comicInfo
+			if xmlDecodeZip(f, &ci) == nil {
+				comic = &ci
+			}
+			continue
+		}
 		if strings.HasSuffix(n, ".jpg") || strings.HasSuffix(n, ".jpeg") || strings.HasSuffix(n, ".png") || strings.HasSuffix(n, ".webp") {
 			if first == "" || n < first {
 				first = f.Name
@@ -285,7 +318,81 @@ func parseCBZ(filePath string) (Info, error) {
 			}
 		}
 	}
+	if comic != nil {
+		applyComicInfo(&info, comic)
+	}
 	return info, nil
+}
+
+func applyComicInfo(info *Info, ci *comicInfo) {
+	if ci.Title != "" {
+		info.Title = ci.Title
+	}
+	if ci.Series != "" {
+		info.SeriesName = ci.Series
+	}
+	if ci.Number != "" {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(ci.Number), 64); err == nil {
+			info.SeriesNumber = &v
+		}
+	}
+	if ci.Summary != "" {
+		info.Description = ci.Summary
+	}
+	if ci.Writer != "" {
+		info.Authors = splitComicList(ci.Writer)
+	}
+	if ci.Publisher != "" {
+		info.Publisher = ci.Publisher
+	}
+	var subjects []string
+	for _, s := range []string{ci.Genre, ci.Tags, ci.SeriesGroup, ci.StoryArc, ci.AlternateSeries} {
+		subjects = append(subjects, splitComicList(s)...)
+	}
+	if len(subjects) > 0 {
+		info.Subjects = subjects
+	}
+	if ci.Year != "" {
+		info.PublishedDate = ci.Year
+		if ci.Month != "" {
+			m := strings.TrimSpace(ci.Month)
+			if len(m) == 1 {
+				m = "0" + m
+			}
+			info.PublishedDate += "-" + m
+			if ci.Day != "" {
+				d := strings.TrimSpace(ci.Day)
+				if len(d) == 1 {
+					d = "0" + d
+				}
+				info.PublishedDate += "-" + d
+			}
+		}
+	}
+	if ci.PageCount != "" {
+		if v, err := strconv.Atoi(strings.TrimSpace(ci.PageCount)); err == nil && v > 0 {
+			info.PageCount = &v
+		}
+	}
+	if ci.LanguageISO != "" {
+		info.Language = ci.LanguageISO
+	}
+	if ci.CommunityRating != "" {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(ci.CommunityRating), 64); err == nil {
+			info.Rating = &v
+		}
+	}
+}
+
+func splitComicList(s string) []string {
+	var out []string
+	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' }) {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func xmlDecodeZip(f *zip.File, v any) error {

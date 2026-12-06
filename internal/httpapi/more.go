@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,11 @@ func (s *Server) listShelves(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		storeErr(w, err)
 		return
+	}
+	for i := range items {
+		if n, err := s.Store.ShelfBookCount(r.Context(), items[i].ID); err == nil {
+			items[i].BookCount = &n
+		}
 	}
 	writeJSON(w, 200, items)
 }
@@ -165,12 +171,13 @@ func (s *Server) saveMagicShelf(w http.ResponseWriter, r *http.Request) {
 		Icon       string           `json:"icon"`
 		IconType   string           `json:"iconType"`
 		FilterJson model.FilterJSON `json:"filterJson"`
+		IsPublic   *bool            `json:"isPublic"`
 	}
 	if err := readJSON(r, &body); err != nil || body.Name == "" {
 		writeErr(w, 400, "name is required")
 		return
 	}
-	m, err := s.Store.SaveMagicShelf(r.Context(), u.ID, body.ID, body.Name, body.Icon, body.IconType, body.FilterJson)
+	m, err := s.Store.SaveMagicShelf(r.Context(), u.ID, body.ID, body.Name, body.Icon, body.IconType, body.FilterJson, body.IsPublic)
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -483,6 +490,22 @@ func (s *Server) opdsAuth(next http.Handler) http.Handler {
 			writeErr(w, 401, "Unauthorized")
 			return
 		}
+		// Upstream authenticates OPDS Basic against the dedicated OPDS v2
+		// user table; fall back to a main account with OPDS access.
+		if uid, ok := s.Store.OpdsUserIDByCredentials(r.Context(), user, pass); ok {
+			if u, err := s.Store.GetUserByID(r.Context(), uid); err == nil {
+				if !u.Permissions.Admin && !u.Permissions.CanAccessOpds {
+					writeErr(w, 403, "Forbidden")
+					return
+				}
+				ctx := withUser(r.Context(), AuthUser{ID: u.ID, Username: u.Username, Permissions: u.Permissions, Row: u})
+				if so, ok := s.Store.OpdsUserSortOrder(r.Context(), user); ok {
+					ctx = context.WithValue(ctx, opdsSortKey{}, so)
+				}
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+		}
 		u, err := s.Store.GetUserByUsername(r.Context(), user)
 		if err != nil || !auth.CheckPassword(u.PasswordHash, pass) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Grimmory OPDS"`)
@@ -495,6 +518,32 @@ func (s *Server) opdsAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(withUser(r.Context(), AuthUser{ID: u.ID, Username: u.Username, Permissions: u.Permissions, Row: u})))
 	})
+}
+
+type opdsSortKey struct{}
+
+// opdsSortOrder returns the OPDS user's preferred sort order, if any.
+func opdsSortOrder(r *http.Request) string {
+	v, _ := r.Context().Value(opdsSortKey{}).(string)
+	return v
+}
+
+// opdsOrderBy maps an OpdsSortOrder enum value to a SQL ORDER BY clause.
+func opdsOrderBy(sort string) string {
+	switch strings.ToUpper(sort) {
+	case "TITLE_ASC":
+		return "m.title ASC"
+	case "TITLE_DESC":
+		return "m.title DESC"
+	case "AUTHOR_ASC", "AUTHOR_DESC":
+		return "b.id ASC"
+	case "SERIES_ASC":
+		return "m.series_name ASC"
+	case "SERIES_DESC":
+		return "m.series_name DESC"
+	default: // RECENT
+		return "b.added_on DESC"
+	}
 }
 
 func (s *Server) opdsRoot(w http.ResponseWriter, r *http.Request) {
@@ -592,7 +641,11 @@ func (s *Server) opdsCatalog(w http.ResponseWriter, r *http.Request) {
 		books, total, totalPages = paginateSlice(books, page, size)
 		_ = totalPages
 	} else {
-		books, total, err = s.Store.ListBooks(r.Context(), u.ID, libID, q, page-1, size, "title")
+		sort := "title"
+		if so := opdsSortOrder(r); so != "" {
+			sort = opdsOrderBy(so)
+		}
+		books, total, err = s.Store.ListBooks(r.Context(), u.ID, libID, q, page-1, size, sort)
 		if err != nil {
 			storeErr(w, err)
 			return
@@ -691,52 +744,8 @@ func (s *Server) koboAuth(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) koboInit(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{
-		"Resources": map[string]any{
-			"image_host": publicBase(r),
-		},
-	})
-}
-
 func (s *Server) koboSync(w http.ResponseWriter, r *http.Request) {
 	s.koboLibrarySync(w, r)
-}
-
-func (s *Server) koboMetadata(w http.ResponseWriter, r *http.Request) {
-	u, _ := currentUser(r)
-	id, _ := pathInt64(r, "bookId")
-	b, err := s.Store.GetBook(r.Context(), id, u.ID)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, b)
-}
-
-func (s *Server) koboGetState(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{})
-}
-
-func (s *Server) koboPutState(w http.ResponseWriter, r *http.Request) {
-	u, _ := currentUser(r)
-	id, _ := pathInt64(r, "bookId")
-	var body any
-	_ = readJSON(r, &body)
-	if err := s.Store.SaveKoboState(r.Context(), u.ID, id, body); err != nil {
-		storeErr(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-}
-
-func (s *Server) koboDeviceAuth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"AccessToken": "local", "TokenType": "Bearer"})
-}
-
-func (s *Server) koboProfile(w http.ResponseWriter, r *http.Request) {
-	u, _ := currentUser(r)
-	writeJSON(w, 200, map[string]any{"Name": u.Username})
 }
 
 var (

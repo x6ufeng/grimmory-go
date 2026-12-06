@@ -488,6 +488,18 @@ func (s *Server) getProgress(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type bookStatusUpdateResponse struct {
+	BookID                 int64   `json:"bookId"`
+	ReadStatus             *string `json:"readStatus"`
+	ReadStatusModifiedTime *string `json:"readStatusModifiedTime"`
+	DateFinished           *string `json:"dateFinished"`
+}
+
+type personalRatingUpdateResponse struct {
+	BookID         int64 `json:"bookId"`
+	PersonalRating *int  `json:"personalRating"`
+}
+
 func (s *Server) putReadStatus(w http.ResponseWriter, r *http.Request) {
 	u, ok := requireUser(w, r)
 	if !ok {
@@ -497,15 +509,29 @@ func (s *Server) putReadStatus(w http.ResponseWriter, r *http.Request) {
 		BookIDs []int64 `json:"bookIds"`
 		Status  string  `json:"status"`
 	}
-	if err := readJSON(r, &body); err != nil {
-		writeErr(w, 400, "Invalid request body")
+	if err := readJSON(r, &body); err != nil || len(body.BookIDs) == 0 || body.Status == "" {
+		writeErr(w, 400, "bookIds and status are required")
 		return
+	}
+	if len(body.BookIDs) > 1 && !u.Permissions.Admin && !u.Permissions.CanBulkResetBookReadStatus {
+		writeErr(w, http.StatusForbidden, "permission denied: bulk reset book read status")
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	var dateFinished *string
+	if strings.EqualFold(body.Status, "READ") {
+		dateFinished = &now
 	}
 	if err := s.Store.SetReadStatus(r.Context(), u.ID, body.BookIDs, body.Status); err != nil {
 		storeErr(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	status := body.Status
+	out := make([]bookStatusUpdateResponse, 0, len(body.BookIDs))
+	for _, id := range body.BookIDs {
+		out = append(out, bookStatusUpdateResponse{BookID: id, ReadStatus: &status, ReadStatusModifiedTime: &now, DateFinished: dateFinished})
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) putReadStatusOne(w http.ResponseWriter, r *http.Request) {
@@ -525,20 +551,81 @@ func (s *Server) putReadStatusOne(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// readIDListBody accepts either a bare JSON array of book IDs (upstream
+// contract for reset-progress / reset-personal-rating) or an object with a
+// bookIds/ids field.
+func readIDListBody(r *http.Request) ([]int64, error) {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	if trimmed[0] == '[' {
+		var ids []int64
+		if err := json.Unmarshal(trimmed, &ids); err != nil {
+			return nil, err
+		}
+		return ids, nil
+	}
+	var obj struct {
+		BookIDs []int64 `json:"bookIds"`
+		IDs     []int64 `json:"ids"`
+	}
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, err
+	}
+	if len(obj.BookIDs) > 0 {
+		return obj.BookIDs, nil
+	}
+	return obj.IDs, nil
+}
+
 func (s *Server) resetProgress(w http.ResponseWriter, r *http.Request) {
 	u, ok := requireUser(w, r)
 	if !ok {
 		return
 	}
-	var body struct {
-		BookIDs []int64 `json:"bookIds"`
+	ids, err := readIDListBody(r)
+	if err != nil || len(ids) == 0 {
+		writeErr(w, 400, "No book IDs provided")
+		return
 	}
-	_ = readJSON(r, &body)
-	if err := s.Store.ResetProgress(r.Context(), u.ID, body.BookIDs); err != nil {
+	typ := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("type")))
+	if typ == "" {
+		typ = "BOOKLORE"
+	}
+	if len(ids) > 1 && !u.Permissions.Admin {
+		switch typ {
+		case "KOREADER":
+			if !u.Permissions.CanBulkResetKoReaderReadProgress {
+				writeErr(w, http.StatusForbidden, "permission denied: bulk reset koreader read progress")
+				return
+			}
+		default: // BOOKLORE
+			if !u.Permissions.CanBulkResetBookloreReadProgress {
+				writeErr(w, http.StatusForbidden, "permission denied: bulk reset booklore read progress")
+				return
+			}
+		}
+	}
+	results, err := s.Store.ResetProgressTyped(r.Context(), u.ID, ids, typ)
+	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	now := time.Now().UTC().Format(time.RFC3339)
+	out := make([]bookStatusUpdateResponse, 0, len(ids))
+	for _, id := range ids {
+		var mt *string
+		if results[id] {
+			mt = &now
+		}
+		out = append(out, bookStatusUpdateResponse{BookID: id, ReadStatusModifiedTime: mt})
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) putRating(w http.ResponseWriter, r *http.Request) {
@@ -546,19 +633,41 @@ func (s *Server) putRating(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body struct {
-		BookID int64 `json:"bookId"`
-		Rating int   `json:"rating"`
-	}
-	if err := readJSON(r, &body); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
 		writeErr(w, 400, "Invalid request body")
 		return
 	}
-	if err := s.Store.SetPersonalRating(r.Context(), u.ID, body.BookID, body.Rating); err != nil {
-		storeErr(w, err)
+	var body struct {
+		IDs    []int64 `json:"ids"`
+		BookID int64   `json:"bookId"`
+		Rating *int    `json:"rating"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeErr(w, 400, "Invalid request body")
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	ids := body.IDs
+	if len(ids) == 0 && body.BookID != 0 {
+		ids = []int64{body.BookID}
+	}
+	if len(ids) == 0 || body.Rating == nil {
+		writeErr(w, 400, "ids and rating are required")
+		return
+	}
+	rating := *body.Rating
+	for _, id := range ids {
+		if err := s.Store.SetPersonalRating(r.Context(), u.ID, id, rating); err != nil {
+			storeErr(w, err)
+			return
+		}
+	}
+	out := make([]personalRatingUpdateResponse, 0, len(ids))
+	for _, id := range ids {
+		r := rating
+		out = append(out, personalRatingUpdateResponse{BookID: id, PersonalRating: &r})
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) putRatingOne(w http.ResponseWriter, r *http.Request) {
@@ -583,14 +692,22 @@ func (s *Server) resetRating(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body struct {
-		BookIDs []int64 `json:"bookIds"`
+	ids, err := readIDListBody(r)
+	if err != nil || len(ids) == 0 {
+		writeErr(w, 400, "No book IDs provided")
+		return
 	}
-	_ = readJSON(r, &body)
-	for _, id := range body.BookIDs {
-		_ = s.Store.SetPersonalRating(r.Context(), u.ID, id, 0)
+	for _, id := range ids {
+		if err := s.Store.SetPersonalRating(r.Context(), u.ID, id, 0); err != nil {
+			storeErr(w, err)
+			return
+		}
 	}
-	w.WriteHeader(http.StatusNoContent)
+	out := make([]personalRatingUpdateResponse, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, personalRatingUpdateResponse{BookID: id})
+	}
+	writeJSON(w, 200, out)
 }
 
 func (s *Server) continueReading(w http.ResponseWriter, r *http.Request) {
