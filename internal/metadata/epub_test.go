@@ -57,6 +57,85 @@ func TestParseEPUB(t *testing.T) {
 	}
 }
 
+func TestParseEPUBCoverEncodedHref(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "encoded.epub")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, _ := zw.Create("META-INF/container.xml")
+	_, _ = w.Write([]byte(`<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`))
+	w, _ = zw.Create("OEBPS/content.opf")
+	_, _ = w.Write([]byte(`<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Encoded Cover</dc:title>
+    <meta name="cover" content="cover-img"/>
+  </metadata>
+  <manifest>
+    <item id="cover-img" href="Images/cover%20image.jpg" media-type="image/jpeg"/>
+    <item id="css" href="style.css" media-type="text/css"/>
+  </manifest>
+  <spine/>
+</package>`))
+	w, _ = zw.Create("OEBPS/Images/cover image.jpg")
+	_, _ = w.Write([]byte("fake-jpeg-bytes"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	info, err := ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(info.Cover) != "fake-jpeg-bytes" {
+		t.Errorf("cover not extracted, got %d bytes", len(info.Cover))
+	}
+}
+
+func TestParseEPUBCoverGuideReference(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "guide.epub")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, _ := zw.Create("META-INF/container.xml")
+	_, _ = w.Write([]byte(`<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`))
+	w, _ = zw.Create("content.opf")
+	_, _ = w.Write([]byte(`<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Guide Cover</dc:title>
+  </metadata>
+  <manifest>
+    <item id="img1" href="cover.jpg" media-type="image/jpeg"/>
+  </manifest>
+  <spine/>
+  <guide>
+    <reference type="cover" title="Cover" href="cover.jpg"/>
+  </guide>
+</package>`))
+	w, _ = zw.Create("cover.jpg")
+	_, _ = w.Write([]byte("guide-cover"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+
+	info, err := ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(info.Cover) != "guide-cover" {
+		t.Errorf("cover not extracted via guide, got %d bytes", len(info.Cover))
+	}
+}
+
 func TestTitleFromUnknownFormat(t *testing.T) {
 	info, err := ParseFile("/books/Some File Name.pdf")
 	if err != nil {

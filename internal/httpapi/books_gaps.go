@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -544,15 +545,25 @@ func (s *Server) regenerateCover(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// regenerateOneCover re-extracts the embedded cover from the book file
+// when possible, and always clears the cached cover/thumbnail so the next
+// request re-reads from disk or falls back to the placeholder.
 func (s *Server) regenerateOneCover(bookID int64) {
 	if bookID <= 0 {
 		return
 	}
-	cover := s.Layout.CoverPath(bookID)
-	thumb := s.Layout.ThumbnailPath(bookID)
-	_ = os.Remove(cover)
-	_ = os.Remove(thumb)
-	_, _ = s.Store.DB.ExecContext(context.Background(), `UPDATE book SET book_cover_hash=NULL WHERE id=?`, bookID)
+	ctx := context.Background()
+	if f, err := s.Store.GetPrimaryFile(ctx, bookID); err == nil && f.FilePath != "" {
+		if info, err := metadata.ParseFile(f.FilePath); err == nil && len(info.Cover) > 0 {
+			if h, err := s.Layout.SaveCover(bookID, bytes.NewReader(info.Cover)); err == nil {
+				_ = s.Store.SetCoverHash(ctx, bookID, h)
+				return
+			}
+		}
+	}
+	_ = os.Remove(s.Layout.CoverPath(bookID))
+	_ = os.Remove(s.Layout.ThumbnailPath(bookID))
+	_, _ = s.Store.DB.ExecContext(ctx, `UPDATE book SET book_cover_hash=NULL WHERE id=?`, bookID)
 }
 
 func (s *Server) regenerateCovers(w http.ResponseWriter, r *http.Request) {

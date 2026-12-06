@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"encoding/xml"
 	"io"
+	"net/url"
 	"path"
 	"strings"
 )
@@ -117,10 +118,16 @@ func parseEPUB(filePath string) (Info, error) {
 				Properties string `xml:"properties,attr"`
 			} `xml:"item"`
 		} `xml:"manifest"`
+		Guide struct {
+			References []struct {
+				Type string `xml:"type,attr"`
+				Href string `xml:"href,attr"`
+			} `xml:"reference"`
+		} `xml:"guide"`
 	}
 	var p pkg
 	for _, f := range zr.File {
-		if f.Name == opfPath {
+		if zipNameEqual(f.Name, opfPath) {
 			if err := xmlDecodeZip(f, &p); err != nil {
 				return info, err
 			}
@@ -170,27 +177,84 @@ func parseEPUB(filePath string) (Info, error) {
 			info.SeriesName = m.Content
 		}
 	}
-	coverHref := ""
+	// Candidate cover hrefs in priority order: cover-image property,
+	// legacy <meta name="cover"> id, guide reference, then heuristics.
+	var coverHrefs []string
 	for _, it := range p.Manifest.Items {
-		if strings.Contains(it.Properties, "cover-image") || (coverID != "" && it.ID == coverID) {
-			coverHref = it.Href
-			break
+		if strings.Contains(it.Properties, "cover-image") {
+			coverHrefs = append(coverHrefs, it.Href)
 		}
 	}
-	if coverHref != "" {
-		coverPath := path.Clean(path.Join(path.Dir(opfPath), coverHref))
-		for _, f := range zr.File {
-			if f.Name == coverPath || strings.EqualFold(f.Name, coverPath) {
-				rc, err := f.Open()
-				if err == nil {
-					info.Cover, _ = io.ReadAll(rc)
-					rc.Close()
-				}
+	if coverID != "" {
+		for _, it := range p.Manifest.Items {
+			if it.ID == coverID {
+				coverHrefs = append(coverHrefs, it.Href)
+			}
+		}
+	}
+	for _, g := range p.Guide.References {
+		if strings.EqualFold(g.Type, "cover") && g.Href != "" {
+			coverHrefs = append(coverHrefs, g.Href)
+		}
+	}
+	for _, it := range p.Manifest.Items {
+		if !strings.HasPrefix(strings.ToLower(it.MediaType), "image/") {
+			continue
+		}
+		base := strings.ToLower(path.Base(strings.ReplaceAll(it.Href, "\\", "/")))
+		if strings.Contains(strings.ToLower(it.ID), "cover") || strings.Contains(base, "cover") {
+			coverHrefs = append(coverHrefs, it.Href)
+		}
+	}
+	for _, href := range coverHrefs {
+		if f := findZipEntry(zr, opfPath, href); f != nil {
+			rc, err := f.Open()
+			if err == nil {
+				info.Cover, _ = io.ReadAll(rc)
+				rc.Close()
 				break
 			}
 		}
 	}
 	return info, nil
+}
+
+// zipNameEqual compares a zip entry name against a path from an XML
+// reference, tolerating case differences and percent-encoding.
+func zipNameEqual(entryName, ref string) bool {
+	n := path.Clean(strings.ReplaceAll(entryName, "\\", "/"))
+	for _, r := range refCandidates(ref) {
+		if n == r || strings.EqualFold(n, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// refCandidates returns a reference path and its percent-decoded form.
+func refCandidates(ref string) []string {
+	out := []string{path.Clean(strings.ReplaceAll(ref, "\\", "/"))}
+	if u, err := url.PathUnescape(ref); err == nil {
+		if c := path.Clean(strings.ReplaceAll(u, "\\", "/")); c != out[0] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// findZipEntry resolves an OPF-relative href to a zip entry, trying the
+// raw and percent-decoded forms of the href.
+func findZipEntry(zr *zip.ReadCloser, opfPath, href string) *zip.File {
+	base := path.Dir(path.Clean(strings.ReplaceAll(opfPath, "\\", "/")))
+	for _, cand := range refCandidates(href) {
+		target := path.Clean(path.Join(base, cand))
+		for _, f := range zr.File {
+			if zipNameEqual(f.Name, target) {
+				return f
+			}
+		}
+	}
+	return nil
 }
 
 func parseCBZ(filePath string) (Info, error) {

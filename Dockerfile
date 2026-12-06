@@ -38,7 +38,7 @@ ENV APP_PATH_CONFIG=/app/data \
     TZ=UTC
 EXPOSE 6060
 VOLUME ["/app/data", "/books", "/bookdrop"]
-HEALTHCHECK --interval=60s --timeout=10s --start-period=15s --retries=5 \
-  CMD wget -q --spider http://127.0.0.1:6060/api/v1/healthcheck || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+  CMD wget -q --no-proxy --spider -T 5 http://127.0.0.1:6060/api/v1/healthcheck || exit 1
 USER 1000:1000
 ENTRYPOINT ["/usr/local/bin/grimmory"]
