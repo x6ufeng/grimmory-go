@@ -27,9 +27,10 @@ COPY migrations/ ./migrations/
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags="-s -w" -o /out/grimmory ./cmd/grimmory
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates wget \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata wget \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+RUN mkdir -p /app/data /books /bookdrop && chown 1000:1000 /app/data /books /bookdrop
 COPY --from=build /out/grimmory /usr/local/bin/grimmory
 COPY --from=frontend --chown=1000:1000 /frontend/dist/grimmory/browser /app/web/dist
 ENV APP_PATH_CONFIG=/app/data \

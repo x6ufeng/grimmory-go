@@ -3,7 +3,15 @@ name: Publish images to GHCR
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+      - '*.md'
   workflow_dispatch:
+
+concurrency:
+  group: publish-ghcr-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -42,8 +50,8 @@ jobs:
           tags: |
             ghcr.io/x6ufeng/grimmory-go:latest
             ghcr.io/x6ufeng/grimmory-go:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=grimmory-go
+          cache-to: type=gha,mode=max,scope=grimmory-go
 
       - name: Build and push kobo-fetcher
         uses: docker/build-push-action@v6
@@ -55,5 +63,5 @@ jobs:
           tags: |
             ghcr.io/x6ufeng/grimmory-go/kobo-fetcher:latest
             ghcr.io/x6ufeng/grimmory-go/kobo-fetcher:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=kobo-fetcher
+          cache-to: type=gha,mode=max,scope=kobo-fetcher
