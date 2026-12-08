@@ -450,31 +450,49 @@ func (s *Store) DeletePdfAnnotations(ctx context.Context, userID, bookID int64) 
 // --- Metadata tasks (uses existing tasks + metadata_fetch_* tables) ---
 
 type MetadataTaskDetail struct {
-	TaskID     string                   `json:"taskId"`
-	Status     string                   `json:"status"`
-	CreatedAt  string                   `json:"createdAt,omitempty"`
-	Proposals  []MetadataTaskProposal   `json:"proposals"`
+	ID           string                 `json:"id"`
+	Status       string                 `json:"status"`
+	Completed    int                    `json:"completed"`
+	TotalBooks   int                    `json:"totalBooks"`
+	StartedAt    string                 `json:"startedAt,omitempty"`
+	CompletedAt  *string                `json:"completedAt"`
+	InitiatedBy  string                 `json:"initiatedBy"`
+	ErrorMessage *string                `json:"errorMessage"`
+	Proposals    []MetadataTaskProposal `json:"proposals"`
 }
 
 type MetadataTaskProposal struct {
-	ID         int64  `json:"id"`
-	BookID     int64  `json:"bookId"`
-	Provider   string `json:"provider,omitempty"`
-	Status     string `json:"status"`
-	Metadata   any    `json:"metadata,omitempty"`
+	ProposalID     int64   `json:"proposalId"`
+	TaskID         string  `json:"taskId"`
+	BookID         int64   `json:"bookId"`
+	FetchedAt      string  `json:"fetchedAt"`
+	ReviewedAt     *string `json:"reviewedAt"`
+	ReviewerUserID *string `json:"reviewerUserId"`
+	Status         string  `json:"status"`
+	MetadataJSON   any     `json:"metadataJson,omitempty"`
 }
 
 func (s *Store) GetMetadataTask(ctx context.Context, taskID string) (*MetadataTaskDetail, error) {
 	var t MetadataTaskDetail
 	var created string
-	err := s.DB.QueryRowContext(ctx, `SELECT id, status, created_at FROM metadata_fetch_jobs WHERE id=?`, taskID).Scan(&t.TaskID, &t.Status, &created)
+	var updated sql.NullString
+	var uid sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `SELECT id, user_id, status, created_at, updated_at FROM metadata_fetch_jobs WHERE id=?`, taskID).
+		Scan(&t.ID, &uid, &t.Status, &created, &updated)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	t.CreatedAt = created
+	t.StartedAt = created
+	if uid.Valid {
+		t.InitiatedBy = itoa64(uid.Int64)
+	}
+	if updated.Valid && updated.String != "" && (t.Status == "COMPLETED" || t.Status == "FAILED" || t.Status == "CANCELLED") {
+		u := updated.String
+		t.CompletedAt = &u
+	}
 	t.Proposals = []MetadataTaskProposal{}
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, book_id, COALESCE(provider,''), status, COALESCE(metadata_json,'') FROM metadata_fetch_proposals WHERE job_id=? ORDER BY id`, taskID)
 	if err != nil {
@@ -483,20 +501,26 @@ func (s *Store) GetMetadataTask(ctx context.Context, taskID string) (*MetadataTa
 	defer rows.Close()
 	for rows.Next() {
 		var p MetadataTaskProposal
-		var meta string
-		if err := rows.Scan(&p.ID, &p.BookID, &p.Provider, &p.Status, &meta); err != nil {
+		var provider, meta string
+		if err := rows.Scan(&p.ProposalID, &p.BookID, &provider, &p.Status, &meta); err != nil {
 			return nil, err
 		}
+		p.TaskID = taskID
+		p.FetchedAt = created
 		if meta != "" {
-			_ = json.Unmarshal([]byte(meta), &p.Metadata)
+			_ = json.Unmarshal([]byte(meta), &p.MetadataJSON)
+		}
+		if p.Status == "FETCHED" || p.Status == "ACCEPTED" || p.Status == "REJECTED" {
+			t.Completed++
 		}
 		t.Proposals = append(t.Proposals, p)
 	}
+	t.TotalBooks = len(t.Proposals)
 	return &t, rows.Err()
 }
 
 func (s *Store) ListActiveMetadataTasks(ctx context.Context) ([]MetadataTaskDetail, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, status, created_at FROM metadata_fetch_jobs WHERE status IN ('RUNNING','PENDING') ORDER BY created_at DESC`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, user_id, status, created_at, updated_at FROM metadata_fetch_jobs WHERE status IN ('RUNNING','PENDING','IN_PROGRESS') ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -504,7 +528,12 @@ func (s *Store) ListActiveMetadataTasks(ctx context.Context) ([]MetadataTaskDeta
 	out := []MetadataTaskDetail{}
 	for rows.Next() {
 		var t MetadataTaskDetail
-		if err := rows.Scan(&t.TaskID, &t.Status, &t.CreatedAt); err == nil {
+		var uid sql.NullInt64
+		var updated sql.NullString
+		if err := rows.Scan(&t.ID, &uid, &t.Status, &t.StartedAt, &updated); err == nil {
+			if uid.Valid {
+				t.InitiatedBy = itoa64(uid.Int64)
+			}
 			t.Proposals = []MetadataTaskProposal{}
 			out = append(out, t)
 		}

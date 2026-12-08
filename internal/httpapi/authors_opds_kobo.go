@@ -312,29 +312,23 @@ func (s *Server) uploadAuthorPhotoURL(w http.ResponseWriter, r *http.Request) {
 	if id == 0 {
 		id, _ = pathInt64(r, "authorId")
 	}
-	url := r.URL.Query().Get("url")
-	if url == "" {
+	rawURL := r.URL.Query().Get("url")
+	if rawURL == "" {
 		var body map[string]string
 		_ = readJSON(r, &body)
-		url = body["url"]
+		rawURL = body["url"]
 	}
-	if url == "" {
+	if rawURL == "" {
 		writeErr(w, 400, "url is required")
 		return
 	}
-	resp, err := http.Get(url)
+	data, err := s.fetchSafeURL(r.Context(), rawURL, 8<<20)
 	if err != nil {
-		writeErr(w, 400, "failed to download photo")
-		return
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		writeErr(w, 400, err.Error())
+		writeErr(w, 400, "failed to download photo: "+err.Error())
 		return
 	}
 	if err := s.writeAuthorJPEG(id, data); err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 400, err.Error())
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -346,7 +340,7 @@ func (s *Server) writeAuthorJPEG(authorID int64, data []byte) error {
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return os.WriteFile(s.Layout.AuthorPhotoPath(authorID), data, 0o644)
+		return fmt.Errorf("invalid image: %w", err)
 	}
 	f, err := os.Create(s.Layout.AuthorPhotoPath(authorID))
 	if err != nil {
@@ -391,7 +385,11 @@ func (s *Server) koboAnalyticsEvent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) opdsLibraries(w http.ResponseWriter, r *http.Request) {
-	libs, err := s.Store.ListLibraries(r.Context())
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	libs, err := s.Store.UserLibraries(r.Context(), u.ID, u.Permissions.Admin)
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -701,9 +699,16 @@ func (s *Server) opdsSurprise(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) opdsCover(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 	id, _ := pathInt64(r, "bookId")
 	if id == 0 {
 		id, _ = pathInt64(r, "id")
+	}
+	if _, ok := s.requireBookAccess(w, r, u, id); !ok {
+		return
 	}
 	data := s.loadCoverJPEG(id)
 	if len(data) == 0 {

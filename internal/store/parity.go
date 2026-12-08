@@ -126,13 +126,20 @@ func strPtr(s string) any {
 }
 
 type ReadingSession struct {
-	ID              int64  `json:"id"`
-	UserID          int64  `json:"userId,omitempty"`
-	BookID          int64  `json:"bookId"`
-	BookType        string `json:"bookType,omitempty"`
-	StartedAt       string `json:"startedAt,omitempty"`
-	EndedAt         string `json:"endedAt,omitempty"`
-	DurationSeconds *int   `json:"durationSeconds,omitempty"`
+	ID              int64    `json:"id"`
+	UserID          int64    `json:"userId,omitempty"`
+	BookID          int64    `json:"bookId"`
+	BookTitle       string   `json:"bookTitle,omitempty"`
+	BookType        string   `json:"bookType,omitempty"`
+	StartTime       string   `json:"startTime,omitempty"`
+	EndTime         string   `json:"endTime,omitempty"`
+	DurationSeconds *int     `json:"durationSeconds,omitempty"`
+	StartProgress   *float64 `json:"startProgress,omitempty"`
+	EndProgress     *float64 `json:"endProgress,omitempty"`
+	ProgressDelta   *float64 `json:"progressDelta,omitempty"`
+	StartLocation   string   `json:"startLocation,omitempty"`
+	EndLocation     string   `json:"endLocation,omitempty"`
+	CreatedAt       string   `json:"createdAt,omitempty"`
 }
 
 func (s *Store) ListReadingSessions(ctx context.Context, userID, bookID int64, page, size int) ([]ReadingSession, int, error) {
@@ -152,13 +159,19 @@ func (s *Store) ListReadingSessions(ctx context.Context, userID, bookID int64, p
 	if err := s.DB.QueryRowContext(ctx, q, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	q2 := `SELECT id, user_id, book_id, COALESCE(book_type,''), started_at, COALESCE(ended_at,''), duration_seconds FROM reading_sessions WHERE user_id=?`
+	q2 := `SELECT rs.id, rs.user_id, rs.book_id, COALESCE(bm.title, ''), COALESCE(rs.book_type,''),
+		rs.started_at, COALESCE(rs.ended_at,''), rs.duration_seconds,
+		rs.start_progress, rs.end_progress, rs.progress_delta,
+		COALESCE(rs.start_location,''), COALESCE(rs.end_location,''), rs.started_at
+		FROM reading_sessions rs
+		LEFT JOIN book_metadata bm ON bm.book_id=rs.book_id
+		WHERE rs.user_id=?`
 	args2 := []any{userID}
 	if bookID > 0 {
-		q2 += ` AND book_id=?`
+		q2 += ` AND rs.book_id=?`
 		args2 = append(args2, bookID)
 	}
-	q2 += ` ORDER BY started_at DESC LIMIT ? OFFSET ?`
+	q2 += ` ORDER BY rs.started_at DESC LIMIT ? OFFSET ?`
 	args2 = append(args2, size, page*size)
 	rows, err := s.DB.QueryContext(ctx, q2, args2...)
 	if err != nil {
@@ -169,12 +182,27 @@ func (s *Store) ListReadingSessions(ctx context.Context, userID, bookID int64, p
 	for rows.Next() {
 		var rs ReadingSession
 		var dur sql.NullInt64
-		if err := rows.Scan(&rs.ID, &rs.UserID, &rs.BookID, &rs.BookType, &rs.StartedAt, &rs.EndedAt, &dur); err != nil {
+		var sp, ep, pd sql.NullFloat64
+		if err := rows.Scan(&rs.ID, &rs.UserID, &rs.BookID, &rs.BookTitle, &rs.BookType,
+			&rs.StartTime, &rs.EndTime, &dur,
+			&sp, &ep, &pd, &rs.StartLocation, &rs.EndLocation, &rs.CreatedAt); err != nil {
 			return nil, 0, err
 		}
 		if dur.Valid {
 			d := int(dur.Int64)
 			rs.DurationSeconds = &d
+		}
+		if sp.Valid {
+			v := sp.Float64
+			rs.StartProgress = &v
+		}
+		if ep.Valid {
+			v := ep.Float64
+			rs.EndProgress = &v
+		}
+		if pd.Valid {
+			v := pd.Float64
+			rs.ProgressDelta = &v
 		}
 		out = append(out, rs)
 	}
@@ -185,16 +213,29 @@ func (s *Store) ListReadingSessions(ctx context.Context, userID, bookID int64, p
 }
 
 type Bookmark struct {
-	ID        int64  `json:"id"`
-	BookID    int64  `json:"bookId"`
-	Title     string `json:"title,omitempty"`
-	CFI       string `json:"cfi,omitempty"`
-	Page      *int   `json:"page,omitempty"`
-	CreatedAt string `json:"createdAt,omitempty"`
+	ID         int64  `json:"id"`
+	UserID     int64  `json:"userId,omitempty"`
+	BookID     int64  `json:"bookId"`
+	Title      string `json:"title,omitempty"`
+	CFI        string `json:"cfi,omitempty"`
+	PageNumber *int   `json:"pageNumber,omitempty"`
+	Color      string `json:"color,omitempty"`
+	Notes      string `json:"notes,omitempty"`
+	Priority   *int   `json:"priority,omitempty"`
+	CreatedAt  string `json:"createdAt,omitempty"`
+	UpdatedAt  string `json:"updatedAt,omitempty"`
 }
 
 func (s *Store) ListBookmarks(ctx context.Context, userID, bookID int64) ([]Bookmark, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, book_id, COALESCE(title,''), COALESCE(cfi,''), page, created_at FROM book_marks WHERE user_id=? AND book_id=? ORDER BY id`, userID, bookID)
+	q := `SELECT id, user_id, book_id, COALESCE(title,''), COALESCE(cfi,''), page, COALESCE(color,''), COALESCE(notes,''), priority, created_at, COALESCE(updated_at,'')
+		FROM book_marks WHERE user_id=?`
+	args := []any{userID}
+	if bookID > 0 {
+		q += ` AND book_id=?`
+		args = append(args, bookID)
+	}
+	q += ` ORDER BY id`
+	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -202,13 +243,17 @@ func (s *Store) ListBookmarks(ctx context.Context, userID, bookID int64) ([]Book
 	var out []Bookmark
 	for rows.Next() {
 		var b Bookmark
-		var page sql.NullInt64
-		if err := rows.Scan(&b.ID, &b.BookID, &b.Title, &b.CFI, &page, &b.CreatedAt); err != nil {
+		var page, prio sql.NullInt64
+		if err := rows.Scan(&b.ID, &b.UserID, &b.BookID, &b.Title, &b.CFI, &page, &b.Color, &b.Notes, &prio, &b.CreatedAt, &b.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if page.Valid {
 			p := int(page.Int64)
-			b.Page = &p
+			b.PageNumber = &p
+		}
+		if prio.Valid {
+			pr := int(prio.Int64)
+			b.Priority = &pr
 		}
 		out = append(out, b)
 	}
@@ -218,26 +263,83 @@ func (s *Store) ListBookmarks(ctx context.Context, userID, bookID int64) ([]Book
 	return out, rows.Err()
 }
 
-func (s *Store) CreateBookmark(ctx context.Context, userID, bookID int64, title, cfi string, page *int) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO book_marks (user_id, book_id, title, cfi, page) VALUES (?,?,?,?,?)`, userID, bookID, title, cfi, page)
-	if err != nil {
-		return 0, err
+func (s *Store) GetBookmark(ctx context.Context, userID, id int64) (*Bookmark, error) {
+	var b Bookmark
+	var page, prio sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `SELECT id, user_id, book_id, COALESCE(title,''), COALESCE(cfi,''), page, COALESCE(color,''), COALESCE(notes,''), priority, created_at, COALESCE(updated_at,'')
+		FROM book_marks WHERE id=? AND user_id=?`, id, userID).
+		Scan(&b.ID, &b.UserID, &b.BookID, &b.Title, &b.CFI, &page, &b.Color, &b.Notes, &prio, &b.CreatedAt, &b.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
 	}
-	return res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	if page.Valid {
+		p := int(page.Int64)
+		b.PageNumber = &p
+	}
+	if prio.Valid {
+		pr := int(prio.Int64)
+		b.Priority = &pr
+	}
+	return &b, nil
+}
+
+func (s *Store) CreateBookmark(ctx context.Context, userID, bookID int64, title, cfi string, page *int, color, notes string, priority *int) (*Bookmark, error) {
+	prio := 3
+	if priority != nil {
+		prio = *priority
+	}
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO book_marks (user_id, book_id, title, cfi, page, color, notes, priority, updated_at) VALUES (?,?,?,?,?,?,?,?,datetime('now'))`,
+		userID, bookID, title, cfi, page, emptyNilStr(color), emptyNilStr(notes), prio)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return s.GetBookmark(ctx, userID, id)
+}
+
+func emptyNilStr(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func (s *Store) UpdateBookmarkFields(ctx context.Context, userID, id int64, title, cfi, color, notes *string, pageNumber, priority *int) (*Bookmark, error) {
+	cur, err := s.GetBookmark(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+	if title != nil {
+		cur.Title = *title
+	}
+	if cfi != nil {
+		cur.CFI = *cfi
+	}
+	if color != nil {
+		cur.Color = *color
+	}
+	if notes != nil {
+		cur.Notes = *notes
+	}
+	if pageNumber != nil {
+		cur.PageNumber = pageNumber
+	}
+	if priority != nil {
+		cur.Priority = priority
+	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE book_marks SET title=?, cfi=?, page=?, color=?, notes=?, priority=?, updated_at=datetime('now') WHERE id=? AND user_id=?`,
+		cur.Title, cur.CFI, cur.PageNumber, emptyNilStr(cur.Color), emptyNilStr(cur.Notes), cur.Priority, id, userID)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetBookmark(ctx, userID, id)
 }
 
 func (s *Store) UpdateBookmark(ctx context.Context, userID, id int64, notes, color *string) error {
-	var n, c sql.NullString
-	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(notes,''), COALESCE(color,'') FROM book_marks WHERE id=? AND user_id=?`, id, userID).Scan(&n, &c); err != nil {
-		return ErrNotFound
-	}
-	if notes != nil {
-		n = sql.NullString{String: *notes, Valid: true}
-	}
-	if color != nil {
-		c = sql.NullString{String: *color, Valid: true}
-	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE book_marks SET notes=?, color=? WHERE id=? AND user_id=?`, n, c, id, userID)
+	_, err := s.UpdateBookmarkFields(ctx, userID, id, nil, nil, color, notes, nil, nil)
 	return err
 }
 

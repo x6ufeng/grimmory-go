@@ -85,15 +85,26 @@ func (s *Store) DeleteShelf(ctx context.Context, id, userID int64) error {
 }
 
 func (s *Store) AssignShelves(ctx context.Context, bookIDs, shelfIDs []int64, replace bool) error {
+	return s.AssignShelvesForUser(ctx, 0, bookIDs, shelfIDs, replace)
+}
+
+func (s *Store) AssignShelvesForUser(ctx context.Context, userID int64, bookIDs, shelfIDs []int64, replace bool) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if replace {
+	if replace && len(bookIDs) > 0 {
 		in, args := inClause(bookIDs)
-		if _, err := tx.ExecContext(ctx, `DELETE FROM book_shelf_mapping WHERE book_id IN (`+in+`)`, args...); err != nil {
-			return err
+		if userID > 0 {
+			qArgs := append(args, userID)
+			if _, err := tx.ExecContext(ctx, `DELETE FROM book_shelf_mapping WHERE book_id IN (`+in+`) AND shelf_id IN (SELECT id FROM shelf WHERE user_id=?)`, qArgs...); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM book_shelf_mapping WHERE book_id IN (`+in+`)`, args...); err != nil {
+				return err
+			}
 		}
 	}
 	for _, bid := range bookIDs {
@@ -455,7 +466,7 @@ func (s *Store) ResetProgressTyped(ctx context.Context, userID int64, bookIDs []
 		return nil, err
 	}
 	if strings.ToUpper(typ) == "KOBO" {
-		if _, err := s.DB.ExecContext(ctx, `DELETE FROM kobo_reading_state WHERE book_id IN (`+in+`)`, args...); err != nil {
+		if _, err := s.DB.ExecContext(ctx, `DELETE FROM kobo_reading_state WHERE user_id=? AND book_id IN (`+in+`)`, args2...); err != nil {
 			return nil, err
 		}
 	}
@@ -770,11 +781,43 @@ func (s *Store) CreateAnnotation(ctx context.Context, userID int64, a model.Anno
 	return res.LastInsertId()
 }
 
+func (s *Store) GetAnnotation(ctx context.Context, userID, id int64) (*model.Annotation, error) {
+	var a model.Annotation
+	var color, style, note, chap sql.NullString
+	var c, u string
+	err := s.DB.QueryRowContext(ctx, `SELECT id, user_id, book_id, cfi, text, color, style, note, chapter_title, version, created_at, updated_at
+		FROM annotations WHERE id=? AND user_id=?`, id, userID).
+		Scan(&a.ID, &a.UserID, &a.BookID, &a.CFI, &a.Text, &color, &style, &note, &chap, &a.Version, &c, &u)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	a.Color, a.Style, a.Note, a.ChapterTitle = color.String, style.String, note.String, chap.String
+	a.CreatedAt, a.UpdatedAt = formatTime(c), formatTime(u)
+	return &a, nil
+}
+
 func (s *Store) UpdateAnnotation(ctx context.Context, userID, id int64, a model.Annotation) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE annotations SET cfi=COALESCE(NULLIF(?,''), cfi), text=COALESCE(NULLIF(?,''), text),
-		color=?, style=?, note=?, chapter_title=?, version=version+1 WHERE id=? AND user_id=?`,
+	res, err := s.DB.ExecContext(ctx, `UPDATE annotations SET
+		cfi=COALESCE(NULLIF(?,''), cfi),
+		text=COALESCE(NULLIF(?,''), text),
+		color=COALESCE(?, color),
+		style=COALESCE(?, style),
+		note=COALESCE(?, note),
+		chapter_title=COALESCE(?, chapter_title),
+		version=version+1,
+		updated_at=datetime('now')
+		WHERE id=? AND user_id=?`,
 		a.CFI, a.Text, emptyNil(a.Color), emptyNil(a.Style), emptyNil(a.Note), emptyNil(a.ChapterTitle), id, userID)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) DeleteAnnotation(ctx context.Context, userID, id int64) error {

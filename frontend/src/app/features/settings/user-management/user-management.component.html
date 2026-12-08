@@ -374,10 +374,6 @@
                             <p-checkbox [binary]="true" [(ngModel)]="user.permissions.canSyncKobo" [disabled]="isPermissionDisabled(user)" inputId="kobo-{{user.id}}" />
                             <label [for]="'kobo-'+user.id">{{ t('perms.koboSync') }}</label>
                           </div>
-                          <div class="permission-item">
-                            <p-checkbox [binary]="true" [(ngModel)]="user.permissions.canAccessOpds" [disabled]="isPermissionDisabled(user)" inputId="opds-{{user.id}}" />
-                            <label [for]="'opds-'+user.id">{{ t('perms.opdsFeedAccess') }}</label>
-                          </div>
                         </div>
                       </div>
 

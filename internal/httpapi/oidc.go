@@ -110,14 +110,15 @@ func (s *Server) completeOIDC(r *http.Request, code, state, redirect, verifier s
 	if !s.oidcEnabled() {
 		return nil, errOIDC("OIDC is not configured")
 	}
-	if state != "" {
-		sess, err := s.Store.TakeOIDCSession(r.Context(), state)
-		if err != nil {
-			return nil, errOIDC("invalid or expired OIDC state")
-		}
-		if verifier == "" {
-			verifier = sess.CodeVerifier
-		}
+	if strings.TrimSpace(state) == "" {
+		return nil, errOIDC("invalid or expired OIDC state")
+	}
+	sess, err := s.Store.TakeOIDCSession(r.Context(), state)
+	if err != nil {
+		return nil, errOIDC("invalid or expired OIDC state")
+	}
+	if verifier == "" {
+		verifier = sess.CodeVerifier
 	}
 	disc, err := s.oidcDiscovery()
 	if err != nil {
@@ -156,19 +157,77 @@ func (s *Server) completeOIDC(r *http.Request, code, state, redirect, verifier s
 	if err := json.Unmarshal(raw, &tok); err != nil || tok.IDToken == "" {
 		return nil, errOIDC("no id_token in token response")
 	}
-	claims, err := parseJWTClaims(tok.IDToken)
+	claims, err := s.verifyIDToken(r.Context(), disc, tok.IDToken, sess.Nonce)
 	if err != nil {
 		return nil, err
 	}
 	iss, _ := claims["iss"].(string)
 	sub, _ := claims["sub"].(string)
+	if sub == "" {
+		return nil, errOIDC("id_token missing sub")
+	}
 	email, _ := claims["email"].(string)
+	emailVerified, _ := claims["email_verified"].(bool)
 	name, _ := claims["name"].(string)
 	preferred, _ := claims["preferred_username"].(string)
 	if iss == "" {
 		iss = s.Cfg.OIDC.Issuer
 	}
-	return s.Store.FindOrCreateOIDCUser(r.Context(), iss, sub, email, name, preferred)
+	return s.Store.FindOrCreateOIDCUser(r.Context(), iss, sub, email, name, preferred, emailVerified)
+}
+
+func (s *Server) verifyIDToken(ctx context.Context, disc oidcDisc, tokenStr, expectedNonce string) (map[string]any, error) {
+	if disc.JWKSURL == "" {
+		return nil, errOIDC("OIDC discovery missing jwks_uri")
+	}
+	keys, err := fetchOIDCJWKS(ctx, disc.JWKSURL)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodRSA); !ok {
+			return nil, errOIDC("unexpected id_token alg")
+		}
+		kid, _ := t.Header["kid"].(string)
+		if kid != "" {
+			k, ok := keys[kid]
+			if !ok {
+				return nil, errOIDC("no matching JWKS key")
+			}
+			return k, nil
+		}
+		if len(keys) == 1 {
+			for _, k := range keys {
+				return k, nil
+			}
+		}
+		return nil, errOIDC("no matching JWKS key")
+	}, jwt.WithExpirationRequired())
+	if err != nil || !parsed.Valid {
+		return nil, errOIDC("invalid OIDC id_token")
+	}
+	claims, ok := parsed.Claims.(jwt.MapClaims)
+	if !ok {
+		return nil, errOIDC("invalid id_token claims")
+	}
+	iss, _ := claims["iss"].(string)
+	if strings.TrimRight(iss, "/") != strings.TrimRight(s.Cfg.OIDC.Issuer, "/") {
+		return nil, errOIDC("id_token issuer mismatch")
+	}
+	if !audienceContains(claims["aud"], s.Cfg.OIDC.ClientID) {
+		return nil, errOIDC("id_token audience mismatch")
+	}
+	if expectedNonce != "" {
+		nonce, _ := claims["nonce"].(string)
+		if nonce != expectedNonce {
+			return nil, errOIDC("id_token nonce mismatch")
+		}
+	}
+	out := map[string]any{}
+	for k, v := range claims {
+		out[k] = v
+	}
+	return out, nil
 }
 
 type oidcDisc struct {
@@ -356,12 +415,16 @@ func (s *Server) validateLogoutToken(ctx context.Context, tokenStr, issuer, clie
 		}
 		kid, _ := t.Header["kid"].(string)
 		if kid != "" {
-			if k, ok := keys[kid]; ok {
+			k, ok := keys[kid]
+			if !ok {
+				return nil, errOIDC("no matching JWKS key")
+			}
+			return k, nil
+		}
+		if len(keys) == 1 {
+			for _, k := range keys {
 				return k, nil
 			}
-		}
-		for _, k := range keys {
-			return k, nil
 		}
 		return nil, errOIDC("no matching JWKS key")
 	})

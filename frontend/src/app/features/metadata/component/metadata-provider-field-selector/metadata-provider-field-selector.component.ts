@@ -4,7 +4,7 @@ import {ToggleSwitch} from '@openng/optimus-ui/toggleswitch';
 import {FormsModule} from '@angular/forms';
 import {AppSettingsService} from '../../../../shared/service/app-settings.service';
 import {AppSettingKey, MetadataProviderSpecificFields} from '../../../../shared/model/app-settings.model';
-import {METADATA_PROVIDER_FIELDS, providerFieldRecord} from '../../../../shared/metadata';
+import {ACTIVE_METADATA_PROVIDER_FIELDS, METADATA_PROVIDER_FIELDS, providerFieldRecord} from '../../../../shared/metadata';
 import {MetadataCatalogService} from '../../../../shared/metadata/metadata-catalog.service';
 import {TranslocoDirective, TranslocoService} from '@jsverse/transloco';
 
@@ -27,7 +27,7 @@ export class MetadataProviderFieldSelectorComponent {
     return this.catalog.providers()
       .map(provider => ({
         label: this.t.translate(provider.labelKey, {}, lang),
-        fields: METADATA_PROVIDER_FIELDS
+        fields: ACTIVE_METADATA_PROVIDER_FIELDS
           .filter(field => field.provider === provider.id)
           .map(field => ({name: field.name, label: this.t.translate(field.labelKey, {}, lang)})),
       }))

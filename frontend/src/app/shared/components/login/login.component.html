@@ -37,80 +37,50 @@
             </div>
           }
 
-          @if (showLocalLogin) {
-            <form class="login-form" #loginForm="ngForm" (ngSubmit)="login()">
-              <div class="form-field">
-                <label for="username" class="form-label">
-                  <i class="pi pi-user"></i>
-                  <span>{{ t('usernameLabel') }}</span>
-                </label>
-                <input
-                  fluid
-                  pInputText
-                  id="username"
-                  name="username"
-                  required
-                  [(ngModel)]="username"
-                  [placeholder]="t('usernamePlaceholder')"
-                  autocomplete="username"
-                />
-              </div>
-
-              <div class="form-field">
-                <label for="password" class="form-label">
-                  <i class="pi pi-lock"></i>
-                  <span>{{ t('passwordLabel') }}</span>
-                </label>
-                <p-password
-                  id="password"
-                  name="password"
-                  required
-                  [(ngModel)]="password"
-                  [feedback]="false"
-                  [placeholder]="t('passwordPlaceholder')"
-                  [toggleMask]="true"
-                  [fluid]="true"
-                  autocomplete="current-password"
-                />
-              </div>
-
-              <p-button
+          <form class="login-form" #loginForm="ngForm" (ngSubmit)="login()">
+            <div class="form-field">
+              <label for="username" class="form-label">
+                <i class="pi pi-user"></i>
+                <span>{{ t('usernameLabel') }}</span>
+              </label>
+              <input
                 fluid
-                type="submit"
-                [label]="t('signIn')"
-                icon="pi pi-sign-in"
-                [disabled]="!loginForm.valid || !username || !password || isLoginInProgress()"
-                class="login-button" />
+                pInputText
+                id="username"
+                name="username"
+                required
+                [(ngModel)]="username"
+                [placeholder]="t('usernamePlaceholder')"
+                autocomplete="username"
+              />
+            </div>
 
-              @if (oidcEnabled) {
-                <div class="divider">
-                  <span>{{ t('orContinueWith') }}</span>
-                </div>
+            <div class="form-field">
+              <label for="password" class="form-label">
+                <i class="pi pi-lock"></i>
+                <span>{{ t('passwordLabel') }}</span>
+              </label>
+              <p-password
+                id="password"
+                name="password"
+                required
+                [(ngModel)]="password"
+                [feedback]="false"
+                [placeholder]="t('passwordPlaceholder')"
+                [toggleMask]="true"
+                [fluid]="true"
+                autocomplete="current-password"
+              />
+            </div>
 
-                <p-button
-                  fluid
-                  severity="secondary"
-                  [label]="isOidcLoginInProgress ? t('redirectingTo', {provider: oidcName}) : oidcName"
-                  [icon]="isOidcLoginInProgress ? 'pi pi-spin pi-spinner' : 'pi pi-id-card'"
-                  [disabled]="isOidcLoginInProgress"
-                  (click)="loginWithOidc()"
-                  class="oidc-button"/>
-              }
-            </form>
-          } @else {
-            @if (oidcEnabled) {
-              <div class="login-form">
-                <p-button
-                  fluid
-                  severity="secondary"
-                  [label]="isOidcLoginInProgress ? t('redirectingTo', {provider: oidcName}) : oidcName"
-                  [icon]="isOidcLoginInProgress ? 'pi pi-spin pi-spinner' : 'pi pi-id-card'"
-                  [disabled]="isOidcLoginInProgress"
-                  (click)="loginWithOidc()"
-                  class="oidc-button"/>
-              </div>
-            }
-          }
+            <p-button
+              fluid
+              type="submit"
+              [label]="t('signIn')"
+              icon="pi pi-sign-in"
+              [disabled]="!loginForm.valid || !username || !password || isLoginInProgress()"
+              class="login-button" />
+          </form>
         </div>
       </div>
     </div>

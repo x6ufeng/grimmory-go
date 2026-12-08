@@ -22,6 +22,7 @@ type Provider struct {
 	Username    string
 	Password    string
 	FromAddress string
+	Auth        bool
 	STARTTLS    bool
 }
 
@@ -32,6 +33,15 @@ type Message struct {
 	Body     string
 	FilePath string
 	FileName string
+}
+
+func hasCRLF(s string) bool {
+	return strings.ContainsAny(s, "\r\n")
+}
+
+func stripCRLF(s string) string {
+	r := strings.NewReplacer("\r", "", "\n", "")
+	return r.Replace(s)
 }
 
 // Send delivers msg via p.
@@ -49,18 +59,37 @@ func Send(p Provider, msg Message) error {
 	if from == "" {
 		return fmt.Errorf("from address is required")
 	}
+	if hasCRLF(from) {
+		return fmt.Errorf("invalid characters in from address")
+	}
+	for _, rcpt := range msg.To {
+		if hasCRLF(rcpt) {
+			return fmt.Errorf("invalid characters in recipient address")
+		}
+	}
+
 	body, err := buildMIME(from, msg)
 	if err != nil {
 		return err
 	}
 	addr := net.JoinHostPort(p.Host, fmt.Sprintf("%d", p.Port))
-	auth := smtp.PlainAuth("", p.Username, p.Password, p.Host)
+	var auth smtp.Auth
+	if p.Username != "" {
+		auth = smtp.PlainAuth("", p.Username, p.Password, p.Host)
+	}
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
 	if p.Port == 465 {
-		return sendTLS(addr, p.Host, auth, from, msg.To, body)
+		return sendTLS(dialer, addr, p.Host, auth, from, msg.To, body)
 	}
 	// STARTTLS on 587 (and others) is the usual Kindle path.
-	c, err := smtp.Dial(addr)
+	conn, err := dialer.Dial("tcp", addr)
 	if err != nil {
+		return err
+	}
+	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
+	c, err := smtp.NewClient(conn, p.Host)
+	if err != nil {
+		_ = conn.Close()
 		return err
 	}
 	defer c.Close()
@@ -70,7 +99,7 @@ func Send(p Provider, msg Message) error {
 			return err
 		}
 	}
-	if p.Username != "" {
+	if auth != nil {
 		if err := c.Auth(auth); err != nil {
 			return err
 		}
@@ -93,13 +122,15 @@ func Send(p Provider, msg Message) error {
 	return w.Close()
 }
 
-func sendTLS(addr, host string, auth smtp.Auth, from string, to []string, body []byte) error {
-	conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: host})
+func sendTLS(dialer *net.Dialer, addr, host string, auth smtp.Auth, from string, to []string, body []byte) error {
+	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: host})
 	if err != nil {
 		return err
 	}
+	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
 	c, err := smtp.NewClient(conn, host)
 	if err != nil {
+		_ = conn.Close()
 		return err
 	}
 	defer c.Close()
@@ -127,15 +158,24 @@ func sendTLS(addr, host string, auth smtp.Auth, from string, to []string, body [
 }
 
 func buildMIME(from string, msg Message) ([]byte, error) {
-	boundary := "grimmory-" + fmt.Sprintf("%d", time.Now().UnixNano())
-	name := msg.FileName
-	if name == "" && msg.FilePath != "" {
-		name = filepath.Base(msg.FilePath)
+	if hasCRLF(from) {
+		return nil, fmt.Errorf("invalid characters in from address")
 	}
+	for _, rcpt := range msg.To {
+		if hasCRLF(rcpt) {
+			return nil, fmt.Errorf("invalid characters in recipient address")
+		}
+	}
+	boundary := "grimmory-" + fmt.Sprintf("%d", time.Now().UnixNano())
+	name := stripCRLF(msg.FileName)
+	if name == "" && msg.FilePath != "" {
+		name = stripCRLF(filepath.Base(msg.FilePath))
+	}
+	subj := stripCRLF(msg.Subject)
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", from)
 	fmt.Fprintf(&b, "To: %s\r\n", strings.Join(msg.To, ", "))
-	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", empty(msg.Subject, name)))
+	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", empty(subj, name)))
 	fmt.Fprintf(&b, "MIME-Version: 1.0\r\n")
 	fmt.Fprintf(&b, "Content-Type: multipart/mixed; boundary=%s\r\n\r\n", boundary)
 	fmt.Fprintf(&b, "--%s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n", boundary, empty(msg.Body, "Sent from Grimmory."))

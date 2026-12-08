@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"path/filepath"
+	"strings"
 
 	"github.com/x6ufeng/grimmory-go/internal/mail"
 	"github.com/x6ufeng/grimmory-go/internal/model"
@@ -32,22 +33,27 @@ func (s *Server) saveEmailProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ID          int64  `json:"id"`
-		Name        string `json:"name"`
-		Host        string `json:"host"`
-		Port        int    `json:"port"`
-		Username    string `json:"username"`
-		Password    string `json:"password"`
-		FromAddress string `json:"fromAddress"`
-		AuthType    string `json:"authType"`
-		StartTLS    *bool  `json:"starttls"`
-		Shared      bool   `json:"shared"`
-		IsDefault   bool   `json:"default"`
+		ID              int64  `json:"id"`
+		Name            string `json:"name"`
+		Host            string `json:"host"`
+		Port            int    `json:"port"`
+		Username        string `json:"username"`
+		Password        string `json:"password"`
+		FromAddress     string `json:"fromAddress"`
+		Auth            *bool  `json:"auth"`
+		AuthType        string `json:"authType"`
+		StartTLS        *bool  `json:"startTls"`
+		StartTLSLegacy  *bool  `json:"starttls"`
+		Shared          bool   `json:"shared"`
+		DefaultProvider *bool  `json:"defaultProvider"`
+		IsDefault       bool   `json:"default"`
 	}
 	if err := readJSON(r, &body); err != nil || body.Host == "" || body.Name == "" {
-
 		writeErr(w, 400, "name and host are required")
 		return
+	}
+	if pathID, err := pathInt64(r, "id"); err == nil && pathID > 0 {
+		body.ID = pathID
 	}
 	if body.Port == 0 {
 		body.Port = 587
@@ -55,12 +61,24 @@ func (s *Server) saveEmailProvider(w http.ResponseWriter, r *http.Request) {
 	start := true
 	if body.StartTLS != nil {
 		start = *body.StartTLS
+	} else if body.StartTLSLegacy != nil {
+		start = *body.StartTLSLegacy
+	}
+	authEnabled := body.Username != ""
+	if body.Auth != nil {
+		authEnabled = *body.Auth
+	} else if body.AuthType != "" {
+		authEnabled = !strings.EqualFold(body.AuthType, "NONE") && !strings.EqualFold(body.AuthType, "false")
+	}
+	isDef := body.IsDefault
+	if body.DefaultProvider != nil {
+		isDef = *body.DefaultProvider
 	}
 	p, err := s.Store.SaveEmailProvider(r.Context(), u.ID, store.EmailProviderRow{
 		EmailProvider: model.EmailProvider{
 			ID: body.ID, Name: body.Name, Host: body.Host, Port: body.Port,
-			Username: body.Username, FromAddress: body.FromAddress, AuthType: body.AuthType,
-			StartTLS: start, Shared: body.Shared, IsDefault: body.IsDefault,
+			Username: body.Username, FromAddress: body.FromAddress, Auth: authEnabled,
+			StartTLS: start, Shared: body.Shared, DefaultProvider: isDef,
 		},
 		Password: body.Password,
 	})
@@ -102,12 +120,30 @@ func (s *Server) saveEmailRecipient(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var body model.EmailRecipient
+	var body struct {
+		ID               int64  `json:"id"`
+		Name             string `json:"name"`
+		Email            string `json:"email"`
+		DefaultRecipient *bool  `json:"defaultRecipient"`
+		IsDefault        bool   `json:"default"`
+	}
 	if err := readJSON(r, &body); err != nil || body.Email == "" {
 		writeErr(w, 400, "email is required")
 		return
 	}
-	got, err := s.Store.SaveEmailRecipient(r.Context(), u.ID, body)
+	if pathID, err := pathInt64(r, "id"); err == nil && pathID > 0 {
+		body.ID = pathID
+	}
+	isDef := body.IsDefault
+	if body.DefaultRecipient != nil {
+		isDef = *body.DefaultRecipient
+	}
+	got, err := s.Store.SaveEmailRecipient(r.Context(), u.ID, model.EmailRecipient{
+		ID:               body.ID,
+		Name:             body.Name,
+		Email:            body.Email,
+		DefaultRecipient: isDef,
+	})
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -139,7 +175,9 @@ func (s *Server) sendBookEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		BookID       int64    `json:"bookId"`
+		BookFileID   int64    `json:"bookFileId"`
 		ProviderID   int64    `json:"providerId"`
+		RecipientID  int64    `json:"recipientId"`
 		RecipientIDs []int64  `json:"recipientIds"`
 		Emails       []string `json:"emails"`
 		Subject      string   `json:"subject"`
@@ -169,9 +207,13 @@ func (s *Server) sendBookEmail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "No SMTP provider configured. Add one under email providers first.")
 		return
 	}
+	recipientIDs := append([]int64{}, body.RecipientIDs...)
+	if body.RecipientID > 0 {
+		recipientIDs = append(recipientIDs, body.RecipientID)
+	}
 	var to []string
 	to = append(to, body.Emails...)
-	for _, rid := range body.RecipientIDs {
+	for _, rid := range recipientIDs {
 		if rec, err := s.Store.GetEmailRecipient(r.Context(), u.ID, rid); err == nil {
 			to = append(to, rec.Email)
 		}
@@ -179,7 +221,7 @@ func (s *Server) sendBookEmail(w http.ResponseWriter, r *http.Request) {
 	if len(to) == 0 {
 		recs, _ := s.Store.ListEmailRecipients(r.Context(), u.ID)
 		for _, rec := range recs {
-			if rec.IsDefault {
+			if rec.DefaultRecipient {
 				to = append(to, rec.Email)
 			}
 		}
@@ -188,7 +230,10 @@ func (s *Server) sendBookEmail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "No recipients")
 		return
 	}
-	f, err := s.Store.GetPrimaryFile(r.Context(), body.BookID)
+	if _, ok := s.requireBookAccess(w, r, u, body.BookID); !ok {
+		return
+	}
+	f, err := s.resolveBookFile(r.Context(), body.BookID, "", body.BookFileID)
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -204,6 +249,7 @@ func (s *Server) sendBookEmail(w http.ResponseWriter, r *http.Request) {
 		Username:    prov.Username,
 		Password:    prov.Password,
 		FromAddress: prov.FromAddress,
+		Auth:        prov.Auth,
 		STARTTLS:    prov.StartTLS,
 	}, mail.Message{
 		To:       to,
@@ -216,5 +262,5 @@ func (s *Server) sendBookEmail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, "SMTP send failed: "+err.Error())
 		return
 	}
-	writeJSON(w, 200, model.OKMsg("Email sent"))
+	w.WriteHeader(http.StatusNoContent)
 }

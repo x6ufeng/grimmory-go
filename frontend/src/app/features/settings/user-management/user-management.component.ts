@@ -241,7 +241,6 @@ export class UserManagementComponent implements OnInit {
     let count = 0;
     if (permissions.canSyncKoReader) count++;
     if (permissions.canSyncKobo) count++;
-    if (permissions.canAccessOpds) count++;
     return count;
   }
 
@@ -317,7 +316,6 @@ export class UserManagementComponent implements OnInit {
       user.permissions.canEmailBook = true;
       user.permissions.canSyncKoReader = true;
       user.permissions.canSyncKobo = true;
-      user.permissions.canAccessOpds = true;
       user.permissions.canAccessBookdrop = true;
       user.permissions.canAccessLibraryStats = true;
       user.permissions.canAccessUserStats = true;

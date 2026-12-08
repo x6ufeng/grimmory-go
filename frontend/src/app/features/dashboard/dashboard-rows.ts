@@ -37,7 +37,6 @@ const IN_PROGRESS_STATUSES: readonly BookReadStatus[] = ['READING', 'RE_READING'
 const DISCOVER_EXCLUDED_STATUSES: readonly BookReadStatus[] =
   ['READ', 'PARTIALLY_READ', 'READING', 'PAUSED', 'WONT_READ', 'ABANDONED'];
 const EBOOK_FILE_TYPES: readonly BookFileType[] = BOOK_FILE_TYPES.filter(type => type !== 'AUDIOBOOK');
-const AUDIOBOOK_FILE_TYPES: readonly BookFileType[] = ['AUDIOBOOK'];
 
 interface DashboardRowLink {
   readonly route: readonly (string | number)[];
@@ -72,7 +71,6 @@ const MAGIC_SHELF_ENTITY: DashboardRowEntity = {field: 'magicShelfId', route: '/
 
 export const DASHBOARD_ROW_TYPES: readonly DashboardRowType[] = [
   presetRowType(ScrollerType.LAST_READ, (id, titleKey) => continueRow(id, titleKey, EBOOK_FILE_TYPES)),
-  presetRowType(ScrollerType.LAST_LISTENED, (id, titleKey) => continueRow(id, titleKey, AUDIOBOOK_FILE_TYPES)),
   presetRowType(ScrollerType.LATEST_ADDED, (id, titleKey) =>
     presetRow(id, titleKey, [{key: 'addedOn', direction: 'desc'}], {})),
   presetRowType(ScrollerType.RECENTLY_FINISHED, (id, titleKey) =>

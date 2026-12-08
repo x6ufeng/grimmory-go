@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -274,6 +275,7 @@ func TestMetadataClearFlagsAndReplaceMode(t *testing.T) {
 
 func TestAuthorsPageAndKoboAnalytics(t *testing.T) {
 	e := setupContract(t)
+	_ = e.s.Store.PutAppSetting(context.Background(), "opdsServerEnabled", true)
 	rr := e.get("/api/v1/authors/page?page=0&size=10")
 	if rr.Code != 200 {
 		t.Fatalf("authors page: %d %s", rr.Code, rr.Body)
@@ -294,6 +296,7 @@ func TestAuthorsPageAndKoboAnalytics(t *testing.T) {
 
 func TestOpdsTreesAndAuthorMatchStubs(t *testing.T) {
 	e := setupContract(t)
+	_ = e.s.Store.PutAppSetting(context.Background(), "opdsServerEnabled", true)
 	for _, path := range []string{
 		"/api/v1/opds",
 		"/api/v1/opds/magic-shelves",

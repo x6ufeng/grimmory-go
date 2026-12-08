@@ -584,29 +584,31 @@ type OpdsUser struct {
 }
 
 type EmailProvider struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Host        string `json:"host"`
-	Port        int    `json:"port"`
-	Username    string `json:"username,omitempty"`
-	FromAddress string `json:"fromAddress,omitempty"`
-	AuthType    string `json:"authType,omitempty"`
-	StartTLS    bool   `json:"starttls"`
-	Shared      bool   `json:"shared"`
-	IsDefault   bool   `json:"default"`
+	ID              int64  `json:"id"`
+	UserID          int64  `json:"userId"`
+	Name            string `json:"name"`
+	Host            string `json:"host"`
+	Port            int    `json:"port"`
+	Username        string `json:"username,omitempty"`
+	FromAddress     string `json:"fromAddress,omitempty"`
+	Auth            bool   `json:"auth"`
+	StartTLS        bool   `json:"startTls"`
+	Shared          bool   `json:"shared"`
+	DefaultProvider bool   `json:"defaultProvider"`
 }
 
 type EmailRecipient struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Email     string `json:"email"`
-	IsDefault bool   `json:"default"`
+	ID               int64  `json:"id"`
+	Name             string `json:"name"`
+	Email            string `json:"email"`
+	DefaultRecipient bool   `json:"defaultRecipient"`
 }
 
 type KoreaderUserDTO struct {
-	ID          int64  `json:"id"`
-	Username    string `json:"username"`
-	SyncEnabled bool   `json:"syncEnabled"`
+	ID                       int64  `json:"id"`
+	Username                 string `json:"username"`
+	SyncEnabled              bool   `json:"syncEnabled"`
+	SyncProgressWithGrimmory bool   `json:"syncProgressWithGrimmory"`
 }
 
 type KoboSyncSettings struct {

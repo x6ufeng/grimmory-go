@@ -137,7 +137,7 @@ func TestParseEPUBCoverGuideReference(t *testing.T) {
 }
 
 func TestTitleFromUnknownFormat(t *testing.T) {
-	info, err := ParseFile("/books/Some File Name.pdf")
+	info, err := ParseFile("/books/Some File Name.djvu")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -207,7 +207,7 @@ func (s *Server) koboBookMetadata(r *http.Request, b *model.Book) map[string]any
 			lang = md.Language
 		}
 	}
-	coverID := publicBase(r) + fmt.Sprintf("/api/v1/media/book/%d/cover.jpg", b.ID)
+	coverID := fmt.Sprintf("BL-%d", b.ID)
 	var pubDate any
 	if md != nil && md.PublishedDate != nil && *md.PublishedDate != "" {
 		pubDate = *md.PublishedDate + "T00:00:00Z"
@@ -387,16 +387,27 @@ func (s *Server) koboPutState(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "Invalid request body")
 		return
 	}
+	updateResults := make([]map[string]any, 0, len(states))
 	for _, st := range states {
 		if err := s.Store.SaveKoboState(r.Context(), u.ID, id, st); err != nil {
 			storeErr(w, err)
 			return
 		}
 		s.mirrorKoboStateToProgress(r, u.ID, id, st)
+		entID := fmt.Sprintf("%d", id)
+		if sID, ok := st["EntitlementId"].(string); ok && sID != "" {
+			entID = sID
+		}
+		updateResults = append(updateResults, map[string]any{
+			"EntitlementId":         entID,
+			"CurrentBookmarkResult": map[string]any{"Result": "Success"},
+			"StatisticsResult":      map[string]any{"Result": "Success"},
+			"StatusInfoResult":      map[string]any{"Result": "Success"},
+		})
 	}
 	writeJSON(w, 200, map[string]any{
-		"RequestResult": "Ok",
-		"UpdateResults": []any{},
+		"RequestResult": "Success",
+		"UpdateResults": updateResults,
 	})
 }
 

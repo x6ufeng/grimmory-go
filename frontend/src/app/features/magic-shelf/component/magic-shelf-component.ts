@@ -25,7 +25,7 @@ import {ShelfService} from '../../book/service/shelf.service';
 import {TranslocoDirective, TranslocoService} from '@jsverse/transloco';
 import {Textarea} from '@openng/optimus-ui/textarea';
 import {IconSelection, toIconSelection} from '../../../shared/icons/icon-selection';
-import {METADATA_PROVIDER_FIELDS, METADATA_PROVIDER_SCORE_FIELDS, providerFieldRecord, type MetadataProviderFieldRole, type MetadataProviderScoreFieldName} from '../../../shared/metadata';
+import {ACTIVE_METADATA_PROVIDER_FIELDS, ACTIVE_METADATA_PROVIDER_SCORE_FIELDS, METADATA_PROVIDER_SCORE_FIELDS, providerFieldRecord, type MetadataProviderFieldRole, type MetadataProviderScoreFieldName} from '../../../shared/metadata';
 
 export type RuleOperator =
   | 'equals'
@@ -199,14 +199,13 @@ const GENERIC_FIELD_GROUPS: FieldGroup[] = [
   { translationKey: 'series', fields: ['seriesName', 'seriesNumber', 'seriesTotal', 'seriesStatus', 'seriesGaps', 'seriesPosition'] },
   { translationKey: 'dates', fields: ['publishedDate', 'dateFinished', 'lastReadTime', 'addedOn'] },
   { translationKey: 'ratingsReviews', fields: ['personalRating'] },
-  { translationKey: 'qualityMetadata', fields: ['metadataScore', 'metadataPresence'] },
+  { translationKey: 'qualityMetadata', fields: ['metadataPresence'] },
   { translationKey: 'tagsMoods', fields: ['moods', 'tags'] },
-  { translationKey: 'audiobook', fields: ['narrator', 'abridged', 'audiobookDuration', 'audiobookCodec', 'audiobookChapterCount', 'audiobookBitrate'] },
   { translationKey: 'fileIdentifiers', fields: ['fileType', 'fileSize', 'isbn13', 'isbn10', 'isPhysical'] }
 ];
 
 const FIELD_GROUPS: FieldGroup[] = GENERIC_FIELD_GROUPS.map(group => group.translationKey === 'ratingsReviews'
-  ? {...group, fields: [...group.fields, ...METADATA_PROVIDER_SCORE_FIELDS.map(field => field.name)]}
+  ? {...group, fields: [...group.fields, ...ACTIVE_METADATA_PROVIDER_SCORE_FIELDS.map(field => field.name)]}
   : group);
 
 const DATE_UNITS = ['days', 'weeks', 'months', 'years'];
@@ -349,7 +348,7 @@ export class MagicShelfComponent implements OnInit {
   }
 
   private providerFieldOptions(role: MetadataProviderFieldRole) {
-    return METADATA_PROVIDER_FIELDS
+    return ACTIVE_METADATA_PROVIDER_FIELDS
       .filter(field => field.providerRole === role && field.name !== RULE_UNSUPPORTED_PROVIDER_FIELD)
       .map(field => ({label: this.t.translate(field.labelKey), value: field.name}));
   }
@@ -391,11 +390,6 @@ export class MagicShelfComponent implements OnInit {
       ]},
       { label: this.t.translate('magicShelf.metadataFieldGroups.reviewCounts'), items: this.providerFieldOptions('reviewCount')},
       { label: this.t.translate('magicShelf.metadataFieldGroups.externalIds'), items: this.providerFieldOptions('id')},
-      { label: this.t.translate('magicShelf.metadataFieldGroups.audiobook'), items: [
-        {label: this.t.translate('magicShelf.metadataFields.narrator'), value: 'narrator'},
-        {label: this.t.translate('magicShelf.metadataFields.abridged'), value: 'abridged'},
-        {label: this.t.translate('magicShelf.metadataFields.audiobookDuration'), value: 'audiobookDuration'},
-      ]},
       { label: this.t.translate('magicShelf.metadataFieldGroups.comic'), items: [
         {label: this.t.translate('magicShelf.metadataFields.comicCharacters'), value: 'comicCharacters'},
         {label: this.t.translate('magicShelf.metadataFields.comicTeams'), value: 'comicTeams'},

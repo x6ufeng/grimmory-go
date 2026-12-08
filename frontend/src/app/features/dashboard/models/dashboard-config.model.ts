@@ -27,15 +27,15 @@ export interface DashboardConfig {
 
 export const DEFAULT_DASHBOARD_CONFIG: DashboardConfig = {
   scrollers: [
-    {id: '1', type: ScrollerType.LAST_LISTENED, enabled: true, order: 1},
-    {id: '2', type: ScrollerType.LAST_READ, enabled: true, order: 2},
-    {id: '3', type: ScrollerType.LATEST_ADDED, enabled: true, order: 3},
-    {id: '4', type: ScrollerType.RANDOM, enabled: true, order: 4}
+    {id: '2', type: ScrollerType.LAST_READ, enabled: true, order: 1},
+    {id: '3', type: ScrollerType.LATEST_ADDED, enabled: true, order: 2},
+    {id: '4', type: ScrollerType.RANDOM, enabled: true, order: 3}
   ]
 };
 
 export function dashboardConfigOrDefault(
   config: {readonly scrollers?: ScrollerConfig[] | null} | undefined,
 ): DashboardConfig {
-  return config?.scrollers?.length ? {scrollers: config.scrollers} : DEFAULT_DASHBOARD_CONFIG;
+  const scrollers = config?.scrollers?.filter(scroller => scroller.type !== ScrollerType.LAST_LISTENED);
+  return scrollers?.length ? {scrollers} : DEFAULT_DASHBOARD_CONFIG;
 }

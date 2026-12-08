@@ -9,7 +9,7 @@ import {MessageService} from "@openng/optimus-ui/api";
 import {Book, BookMetadata, ComicMetadata, MetadataClearFlags, MetadataUpdateWrapper,} from "../../../../book/model/book.model";
 import {UrlHelperService} from "../../../../../shared/service/url-helper.service";
 import {CoverComponent} from "../../../../../shared/components/cover/cover.component";
-import {ALL_COMIC_METADATA_FIELDS, AUDIOBOOK_METADATA_FIELDS, COMIC_FORM_TO_MODEL_LOCK, COMIC_TEXT_METADATA_FIELDS, COMIC_ARRAY_METADATA_FIELDS, COMIC_TEXTAREA_METADATA_FIELDS, isFieldEmbeddable, hasMetadataWriter, METADATA_PROVIDER_FIELDS, providerFieldRecord} from '../../../../../shared/metadata';
+import {ACTIVE_METADATA_PROVIDER_FIELDS, ALL_COMIC_METADATA_FIELDS, AUDIOBOOK_METADATA_FIELDS, COMIC_FORM_TO_MODEL_LOCK, COMIC_TEXT_METADATA_FIELDS, COMIC_ARRAY_METADATA_FIELDS, COMIC_TEXTAREA_METADATA_FIELDS, isFieldEmbeddable, hasMetadataWriter, METADATA_PROVIDER_FIELDS, providerFieldRecord} from '../../../../../shared/metadata';
 import {FileUpload, FileUploadErrorEvent, FileUploadEvent,} from "@openng/optimus-ui/fileupload";
 import {HttpResponse} from "@angular/common/http";
 import {BookService} from "../../../../book/service/book.service";
@@ -80,7 +80,7 @@ export class MetadataEditorComponent implements OnInit {
   private readonly t = inject(TranslocoService);
   private readonly queryClient = inject(QueryClient);
   private readonly sources = inject(MetadataSourceQueryService);
-  protected readonly providerFields = METADATA_PROVIDER_FIELDS;
+  protected readonly providerFields = ACTIVE_METADATA_PROVIDER_FIELDS;
   private currentBook: Book | null = null;
 
   @Input()

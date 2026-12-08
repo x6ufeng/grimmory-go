@@ -17,6 +17,10 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
 )
 
+func init() {
+	api.DisableConfigDir()
+}
+
 const (
 	bookloreNSURI    = "http://booklore.org/metadata/1.0/"
 	bookloreNSPrefix = "booklore"

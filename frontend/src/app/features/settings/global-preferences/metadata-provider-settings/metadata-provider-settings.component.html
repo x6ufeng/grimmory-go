@@ -23,33 +23,6 @@
                   <span class="setting-label">{{ provider.labelKey | transloco }}</span>
                 </div>
                 @switch (provider.id) {
-                  @case ('Amazon') {
-                    @if (enabled.Amazon) {
-                      <div class="setting-options">
-                        <div class="config-field">
-                          <span class="config-label">{{ t('region') }}</span>
-                          <p-select
-                            [options]="amazonDomains"
-                            [(ngModel)]="selectedAmazonDomain"
-                            [placeholder]="t('selectDomain')"
-                            class="config-select" />
-                        </div>
-                        <div class="config-field">
-                          <div class="config-label-row">
-                            <span class="config-label">{{ t('cookieLabel') }}</span>
-                            <app-external-doc-link docType="amazonCookie" />
-                          </div>
-                          <p class="config-description">{{ t('cookieDesc') }}</p>
-                          <input
-                            type="text"
-                            pInputText
-                            [placeholder]="t('cookiePlaceholder')"
-                            [(ngModel)]="amazonCookie"
-                            class="config-input"/>
-                        </div>
-                      </div>
-                    }
-                  }
                   @case ('Google') {
                     <div class="setting-options">
                       @if (enabled.Google) {
@@ -75,78 +48,6 @@
                           class="config-input"/>
                       </div>
                     </div>
-                  }
-                  @case ('Hardcover') {
-                    <div class="setting-options">
-                      <div class="config-field">
-                        <div class="config-label-row">
-                          <span class="config-label">{{ t('apiToken') }}</span>
-                          <app-external-doc-link docType="hardcover" />
-                        </div>
-                        <input
-                          type="text"
-                          pInputText
-                          [placeholder]="t('hardcoverPlaceholder')"
-                          [(ngModel)]="hardcoverToken"
-                          (ngModelChange)="onKeyChange('Hardcover', $event)"
-                          class="config-input"/>
-                      </div>
-                    </div>
-                  }
-                  @case ('Comicvine') {
-                    <div class="setting-options">
-                      <div class="config-field">
-                        <span class="config-label">{{ t('apiToken') }}</span>
-                        <input
-                          type="text"
-                          pInputText
-                          [placeholder]="t('comicvinePlaceholder')"
-                          [(ngModel)]="comicvineToken"
-                          (ngModelChange)="onKeyChange('Comicvine', $event)"
-                          class="config-input"/>
-                      </div>
-                    </div>
-                  }
-                  @case ('Ranobedb') {
-                    @if (enabled.Ranobedb) {
-                      <div class="setting-options">
-                        <div class="config-field">
-                          <div class="config-label-row">
-                            <p-toggleswitch [(ngModel)]="ranobedbPreferRomaji" />
-                            <span class="config-label">{{ t('ranobedbPreferRomajiLabel') }}</span>
-                          </div>
-                          <p class="config-description">{{ t('ranobedbPreferRomajiDesc') }}</p>
-                        </div>
-                      </div>
-                    }
-                  }
-                  @case ('Audible') {
-                    @if (enabled.Audible) {
-                      <div class="setting-options">
-                        <div class="config-field">
-                          <span class="config-label">{{ t('region') }}</span>
-                          <p-select
-                            [options]="audibleDomains"
-                            [(ngModel)]="selectedAudibleDomain"
-                            [placeholder]="t('selectDomain')"
-                            class="config-select" />
-                        </div>
-                      </div>
-                    }
-                  }
-                  @case ('AppleBooks') {
-                    @if (enabled.AppleBooks) {
-                      <div class="setting-options">
-                        <div class="config-field">
-                          <span class="config-label">{{ t('region') }}</span>
-                          <p-select
-                            [options]="appleBooksCountries"
-                            [(ngModel)]="selectedAppleBooksCountry"
-                            [placeholder]="t('selectCountry')"
-                            class="config-select" />
-                        </div>
-                      </div>
-                    }
                   }
                   @case ('Kobo') {
                     @if (enabled.Kobo) {

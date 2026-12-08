@@ -165,6 +165,7 @@ func (s *Server) persistMetadataToDisk(ctx context.Context, bookID int64, md mod
 
 	if (bookType == "EPUB" || ext == "epub") &&
 		epubwrite.ShouldWrite(ps.Epub.Enabled, ps.Epub.MaxFileSizeInMb, fi.Size()) {
+		s.suppressWatchPath(path)
 		cover := s.loadCoverJPEG(bookID)
 		err := epubwrite.UpdateFile(path, epubwrite.Metadata{
 			Title: md.Title, Subtitle: md.Subtitle, Description: md.Description,
@@ -185,6 +186,7 @@ func (s *Server) persistMetadataToDisk(ctx context.Context, bookID int64, md mod
 
 	if (bookType == "PDF" || ext == "pdf") &&
 		pdfwrite.ShouldWrite(ps.PDF.Enabled, ps.PDF.MaxFileSizeInMb, fi.Size()) {
+		s.suppressWatchPath(path)
 		err := pdfwrite.UpdateFile(path, pdfwrite.Metadata{
 			Title: md.Title, Authors: md.Authors, Publisher: md.Publisher,
 			PublishedDate: pub, Categories: md.Categories, Tags: md.Tags, Moods: md.Moods,
@@ -203,6 +205,7 @@ func (s *Server) persistMetadataToDisk(ctx context.Context, bookID int64, md mod
 
 	if (bookType == "CBX" || isCBXExt(ext)) &&
 		cbxwrite.ShouldWrite(ps.Cbx.Enabled, ps.Cbx.MaxFileSizeInMb, fi.Size()) {
+		s.suppressWatchPath(path, strings.TrimSuffix(path, filepath.Ext(path))+".cbz")
 		newPath, err := cbxwrite.UpdateFileMaybeConvert(path, cbxwrite.Metadata{
 			Title: md.Title, SeriesName: md.SeriesName, SeriesNumber: md.SeriesNumber,
 			SeriesTotal: md.SeriesTotal, Description: md.Description, Publisher: md.Publisher,
@@ -247,11 +250,11 @@ func (s *Server) persistMetadataToDisk(ctx context.Context, bookID int64, md mod
 	}
 
 	if sidecar.WriteOnUpdateEnabled(ps.SidecarSettings) {
-		coverName := ""
+		var coverBytes []byte
 		if ps.SidecarSettings.IncludeCoverFile {
-			coverName = strings.TrimSuffix(filepathBase(path), filepathExt(path)) + ".cover.jpg"
+			coverBytes = s.loadCoverJPEG(bookID)
 		}
-		if _, err := sidecar.Write(path, md, coverName); err != nil {
+		if _, err := sidecar.WriteWithCover(path, md, coverBytes, ps.SidecarSettings.IncludeCoverFile); err != nil {
 			slog.Warn("sidecar write failed", "bookId", bookID, "err", err)
 		}
 	}
@@ -310,11 +313,15 @@ func (s *Server) moveBookToLibraryPattern(ctx context.Context, bookID int64, md 
 	if libRoot == "" {
 		return nil
 	}
-	target := filepath.Join(libRoot, filepath.FromSlash(rel))
+	target, err := pathpattern.SafeJoin(libRoot, rel)
+	if err != nil {
+		return err
+	}
 	src := f.FilePath
 	if filepath.Clean(src) == filepath.Clean(target) {
 		return nil
 	}
+	s.suppressWatchPath(src, target)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}

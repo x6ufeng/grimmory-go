@@ -71,6 +71,9 @@ func main() {
 	} else {
 		defer srv.StopFileWatcher()
 	}
+	cronCtx, cronCancel := context.WithCancel(context.Background())
+	defer cronCancel()
+	srv.StartCronScheduler(cronCtx)
 	httpSrv := &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Port),
 		Handler:           srv.Handler(),

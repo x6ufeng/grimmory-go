@@ -44,8 +44,8 @@ func (s *Store) TakeOIDCSession(ctx context.Context, state string) (*OIDCSession
 	return &sess, nil
 }
 
-// FindOrCreateOIDCUser locates a user by issuer+subject or email, or provisions one.
-func (s *Store) FindOrCreateOIDCUser(ctx context.Context, issuer, subject, email, name, username string) (*UserRow, error) {
+// FindOrCreateOIDCUser locates a user by issuer+subject or verified email, or provisions one.
+func (s *Store) FindOrCreateOIDCUser(ctx context.Context, issuer, subject, email, name, username string, emailVerified bool) (*UserRow, error) {
 	var id int64
 	err := s.DB.QueryRowContext(ctx, `SELECT id FROM users WHERE oidc_issuer=? AND oidc_subject=?`, issuer, subject).Scan(&id)
 	if err == nil {
@@ -54,7 +54,7 @@ func (s *Store) FindOrCreateOIDCUser(ctx context.Context, issuer, subject, email
 	if err != sql.ErrNoRows {
 		return nil, err
 	}
-	if email != "" {
+	if emailVerified && email != "" {
 		if u, err := s.GetUserByEmail(ctx, email); err == nil {
 			_, _ = s.DB.ExecContext(ctx, `UPDATE users SET oidc_issuer=?, oidc_subject=?, provisioning_method=COALESCE(NULLIF(provisioning_method,''),'OIDC') WHERE id=?`,
 				issuer, subject, u.ID)

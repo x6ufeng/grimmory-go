@@ -80,6 +80,8 @@ func TestOpdsPaginationAndMultiFormat(t *testing.T) {
 		}
 	}
 
+	_ = e.s.Store.PutAppSetting(ctx, "opdsServerEnabled", true)
+
 	rr := e.get("/api/v1/opds/catalog?page=1&size=10")
 	if rr.Code != 200 {
 		t.Fatalf("catalog page1: %d %s", rr.Code, rr.Body)

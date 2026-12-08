@@ -45,25 +45,132 @@ type FileInsert struct {
 }
 
 func (s *Store) FindFileByHashOrPath(ctx context.Context, hash, absPath string) (bookID int64, fileID int64, ok bool, err error) {
+	bID, fID, _, _, _, found, err := s.FindFileRecordByHashOrPath(ctx, hash, absPath)
+	return bID, fID, found, err
+}
+
+// FindFileRecordByHashOrPath looks up a book_file by hash or path, returning its stored path, hash, and book deleted status.
+func (s *Store) FindFileRecordByHashOrPath(ctx context.Context, hash, absPath string) (bookID int64, fileID int64, filePath string, fileHash string, bookDeleted bool, ok bool, err error) {
+	var del int
 	if hash != "" {
-		err = s.DB.QueryRowContext(ctx, `SELECT book_id, id FROM book_file WHERE file_hash=? LIMIT 1`, hash).Scan(&bookID, &fileID)
+		err = s.DB.QueryRowContext(ctx, `SELECT bf.book_id, bf.id, COALESCE(bf.file_path,''), COALESCE(bf.file_hash,''), COALESCE(b.deleted,0)
+			FROM book_file bf JOIN book b ON b.id=bf.book_id WHERE bf.file_hash=? LIMIT 1`, hash).
+			Scan(&bookID, &fileID, &filePath, &fileHash, &del)
 		if err == nil {
-			return bookID, fileID, true, nil
+			return bookID, fileID, filePath, fileHash, del != 0, true, nil
 		}
 		if err != sql.ErrNoRows {
-			return 0, 0, false, err
+			return 0, 0, "", "", false, false, err
 		}
 	}
 	if absPath != "" {
-		err = s.DB.QueryRowContext(ctx, `SELECT book_id, id FROM book_file WHERE file_path=? LIMIT 1`, absPath).Scan(&bookID, &fileID)
+		err = s.DB.QueryRowContext(ctx, `SELECT bf.book_id, bf.id, COALESCE(bf.file_path,''), COALESCE(bf.file_hash,''), COALESCE(b.deleted,0)
+			FROM book_file bf JOIN book b ON b.id=bf.book_id WHERE bf.file_path=? LIMIT 1`, absPath).
+			Scan(&bookID, &fileID, &filePath, &fileHash, &del)
 		if err == nil {
-			return bookID, fileID, true, nil
+			return bookID, fileID, filePath, fileHash, del != 0, true, nil
 		}
 		if err != sql.ErrNoRows {
-			return 0, 0, false, err
+			return 0, 0, "", "", false, false, err
 		}
 	}
-	return 0, 0, false, nil
+	return 0, 0, "", "", false, false, nil
+}
+
+// RestoreBook un-deletes a soft-deleted book and refreshes its FTS entry.
+func (s *Store) RestoreBook(ctx context.Context, bookID int64) error {
+	if _, err := s.DB.ExecContext(ctx, `UPDATE book SET deleted=0, deleted_at=NULL, scanned_on=datetime('now') WHERE id=?`, bookID); err != nil {
+		return err
+	}
+	_ = s.UpsertFTS(ctx, bookID)
+	return nil
+}
+
+// UpdateFileMeta updates location, hash, and size for an existing book_file.
+func (s *Store) UpdateFileMeta(ctx context.Context, fileID int64, absPath, fileName, subPath, ext, hash string, sizeKb int64) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE book_file SET file_path=?, file_name=?, file_sub_path=?, extension=?, file_hash=?, file_size_kb=? WHERE id=?`,
+		absPath, fileName, emptyNil(subPath), ext, emptyNil(hash), sizeKb, fileID)
+	return err
+}
+
+// FindBookInDir finds an existing non-deleted book in libraryID whose book file lives in dir
+// (and optionally has matching lowercase filename stem).
+func (s *Store) FindBookInDir(ctx context.Context, libraryID int64, dir string, stemLower string, matchStem bool) (int64, bool, error) {
+	prefix := filepath.Clean(dir) + string(filepath.Separator) + "%"
+	rows, err := s.DB.QueryContext(ctx, `SELECT b.id, bf.file_path, bf.file_name FROM book_file bf
+		JOIN book b ON b.id=bf.book_id
+		WHERE b.library_id=? AND b.deleted=0 AND bf.is_book=1 AND bf.file_path LIKE ? ORDER BY b.id`, libraryID, prefix)
+	if err != nil {
+		return 0, false, err
+	}
+	defer rows.Close()
+	cleanDir := filepath.Clean(dir)
+	for rows.Next() {
+		var bookID int64
+		var fp, fn string
+		if err := rows.Scan(&bookID, &fp, &fn); err != nil {
+			return 0, false, err
+		}
+		if filepath.Clean(filepath.Dir(fp)) != cleanDir {
+			continue
+		}
+		if matchStem {
+			curStem := strings.ToLower(strings.TrimSuffix(fn, filepath.Ext(fn)))
+			if strings.HasSuffix(strings.ToLower(fn), ".fb2.zip") {
+				curStem = strings.ToLower(strings.TrimSuffix(fn, ".fb2.zip"))
+			}
+			if curStem != stemLower {
+				continue
+			}
+		}
+		return bookID, true, nil
+	}
+	return 0, false, rows.Err()
+}
+
+// BookFilePrefixRow is returned by ListBookFilesUnderPrefix.
+type BookFilePrefixRow struct {
+	ID       int64
+	BookID   int64
+	FileName string
+	FilePath string
+	FileHash string
+}
+
+// ListBookFilesUnderPrefix returns book_files in libraryID whose file_path is under dirPrefix.
+func (s *Store) ListBookFilesUnderPrefix(ctx context.Context, libraryID int64, dirPrefix string) ([]BookFilePrefixRow, error) {
+	clean := filepath.Clean(dirPrefix)
+	like := clean + string(filepath.Separator) + "%"
+	rows, err := s.DB.QueryContext(ctx, `SELECT bf.id, bf.book_id, bf.file_name, COALESCE(bf.file_path,''), COALESCE(bf.file_hash,'')
+		FROM book_file bf JOIN book b ON b.id=bf.book_id
+		WHERE b.library_id=? AND b.deleted=0 AND (bf.file_path=? OR bf.file_path LIKE ?)`, libraryID, clean, like)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BookFilePrefixRow
+	for rows.Next() {
+		var f BookFilePrefixRow
+		if err := rows.Scan(&f.ID, &f.BookID, &f.FileName, &f.FilePath, &f.FileHash); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// FindFileDetailsByPath returns bookID, fileID, fileHash for an exact file path.
+func (s *Store) FindFileDetailsByPath(ctx context.Context, absPath string) (bookID, fileID int64, fileHash string, ok bool, err error) {
+	err = s.DB.QueryRowContext(ctx, `SELECT bf.book_id, bf.id, COALESCE(bf.file_hash,'')
+		FROM book_file bf JOIN book b ON b.id=bf.book_id
+		WHERE bf.file_path=? AND b.deleted=0 LIMIT 1`, absPath).Scan(&bookID, &fileID, &fileHash)
+	if err == sql.ErrNoRows {
+		return 0, 0, "", false, nil
+	}
+	if err != nil {
+		return 0, 0, "", false, err
+	}
+	return bookID, fileID, fileHash, true, nil
 }
 
 func (s *Store) InsertBook(ctx context.Context, in BookInsert) (int64, error) {
@@ -210,7 +317,7 @@ func (s *Store) loadBooks(ctx context.Context, userID int64, where string, args 
 	q := `SELECT b.id, b.library_id, l.name, b.library_path_id, b.metadata_match_score, b.is_physical, b.added_on, b.scanned_on, b.book_cover_hash,
 		m.title, m.subtitle, m.publisher, m.published_date, m.description, m.series_name, m.series_number, m.series_total,
 		m.isbn_13, m.isbn_10, m.page_count, m.language, m.rating, m.google_id, m.openlibrary_id, m.asin, m.cover_updated_on,
-		m.goodreads_id, m.goodreads_rating, m.goodreads_review_count, m.external_url, m.age_rating, m.content_rating, m.narrator
+		m.goodreads_id, m.goodreads_rating, m.goodreads_review_count, m.douban_id, m.douban_rating, m.douban_review_count, m.external_url, m.age_rating, m.content_rating, m.narrator
 	FROM book b
 	JOIN library l ON l.id = b.library_id
 	LEFT JOIN book_metadata m ON m.book_id = b.id
@@ -240,13 +347,13 @@ func (s *Store) loadBooks(ctx context.Context, userID int64, where string, args 
 		var pubDate sql.NullString
 		var seriesNum sql.NullFloat64
 		var seriesTotal, pageCount sql.NullInt64
-		var rating, grRating sql.NullFloat64
-		var coverUp, grID, extURL, contentRating, narrator sql.NullString
-		var grReviews, ageRating sql.NullInt64
+		var rating, grRating, dbRating sql.NullFloat64
+		var coverUp, grID, dbID, extURL, contentRating, narrator sql.NullString
+		var grReviews, dbReviews, ageRating sql.NullInt64
 		if err := rows.Scan(&b.ID, &b.LibraryID, &b.LibraryName, &libPathID, &score, &physical, &addedOn, &scannedOn, &coverHash,
 			&title, &subtitle, &publisher, &pubDate, &desc, &series, &seriesNum, &seriesTotal,
 			&isbn13, &isbn10, &pageCount, &lang, &rating, &google, &ol, &asin, &coverUp,
-			&grID, &grRating, &grReviews, &extURL, &ageRating, &contentRating, &narrator); err != nil {
+			&grID, &grRating, &grReviews, &dbID, &dbRating, &dbReviews, &extURL, &ageRating, &contentRating, &narrator); err != nil {
 			return nil, err
 		}
 		b.Title = title.String
@@ -301,6 +408,15 @@ func (s *Store) loadBooks(ctx context.Context, userID int64, where string, args 
 		if grReviews.Valid {
 			v := int(grReviews.Int64)
 			meta.GoodreadsReviews = &v
+		}
+		meta.DoubanID = dbID.String
+		if dbRating.Valid {
+			v := dbRating.Float64
+			meta.DoubanRating = &v
+		}
+		if dbReviews.Valid {
+			v := int(dbReviews.Int64)
+			meta.DoubanReviews = &v
 		}
 		if coverUp.Valid {
 			meta.CoverUpdatedOn = formatTimePtr(coverUp)
@@ -576,9 +692,15 @@ func (s *Store) UpdateMetadata(ctx context.Context, bookID int64, m model.BookMe
 		goodreads_id=CASE WHEN ? IS NULL THEN goodreads_id ELSE ? END,
 		goodreads_rating=CASE WHEN ? IS NULL THEN goodreads_rating ELSE ? END,
 		goodreads_review_count=CASE WHEN ? IS NULL THEN goodreads_review_count ELSE ? END,
+		douban_id=CASE WHEN ? IS NULL THEN douban_id ELSE ? END,
+		douban_rating=CASE WHEN ? IS NULL THEN douban_rating ELSE ? END,
+		douban_review_count=CASE WHEN ? IS NULL THEN douban_review_count ELSE ? END,
 		external_url=CASE WHEN ? IS NULL THEN external_url ELSE ? END,
 		published_date=CASE WHEN ? IS NULL THEN published_date ELSE ? END,
-		series_number=CASE WHEN ? IS NULL THEN series_number ELSE ? END
+		series_number=CASE WHEN ? IS NULL THEN series_number ELSE ? END,
+		series_total=CASE WHEN ? IS NULL THEN series_total ELSE ? END,
+		age_rating=CASE WHEN ? IS NULL THEN age_rating ELSE ? END,
+		content_rating=CASE WHEN ? IS NULL THEN content_rating ELSE ? END
 		WHERE book_id=?`,
 		m.Title,
 		nilable(m.Subtitle), m.Subtitle,
@@ -595,9 +717,15 @@ func (s *Store) UpdateMetadata(ctx context.Context, bookID int64, m model.BookMe
 		nilable(m.GoodreadsID), m.GoodreadsID,
 		m.GoodreadsRating, m.GoodreadsRating,
 		m.GoodreadsReviews, m.GoodreadsReviews,
+		nilable(m.DoubanID), m.DoubanID,
+		m.DoubanRating, m.DoubanRating,
+		m.DoubanReviews, m.DoubanReviews,
 		nilable(m.ExternalURL), m.ExternalURL,
 		nilablePtr(m.PublishedDate), nilablePtrVal(m.PublishedDate),
 		m.SeriesNumber, m.SeriesNumber,
+		m.SeriesTotal, m.SeriesTotal,
+		m.AgeRating, m.AgeRating,
+		nilable(m.ContentRating), m.ContentRating,
 		bookID)
 	if err != nil {
 		return err
@@ -645,6 +773,9 @@ func (s *Store) ReplaceMetadata(ctx context.Context, bookID int64, m model.BookM
 		goodreads_id=?,
 		goodreads_rating=?,
 		goodreads_review_count=?,
+		douban_id=?,
+		douban_rating=?,
+		douban_review_count=?,
 		external_url=?,
 		published_date=?,
 		series_number=?,
@@ -673,6 +804,9 @@ func (s *Store) ReplaceMetadata(ctx context.Context, bookID int64, m model.BookM
 		nullIfBlank(m.GoodreadsID),
 		m.GoodreadsRating,
 		m.GoodreadsReviews,
+		nullIfBlank(m.DoubanID),
+		m.DoubanRating,
+		m.DoubanReviews,
 		nullIfBlank(m.ExternalURL),
 		nilablePtr(m.PublishedDate),
 		m.SeriesNumber,
@@ -932,11 +1066,20 @@ func (s *Store) UpsertFTS(ctx context.Context, bookID int64) error {
 	authors, _ := joinMapped(ctx, s, `SELECT a.name FROM book_metadata_author_mapping m JOIN author a ON a.id=m.author_id WHERE m.book_id=?`, bookID)
 	tags, _ := joinMapped(ctx, s, `SELECT t.name FROM book_metadata_tag_mapping m JOIN tag t ON t.id=m.tag_id WHERE m.book_id=?`, bookID)
 	isbn := strings.TrimSpace(isbn13.String + " " + isbn10.String)
-	_, _ = s.DB.ExecContext(ctx, `DELETE FROM book_fts WHERE rowid=?`, bookID)
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO book_fts(rowid, title, subtitle, description, series_name, isbn, authors, tags)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM book_fts WHERE rowid=?`, bookID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO book_fts(rowid, title, subtitle, description, series_name, isbn, authors, tags)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		bookID, title.String, subtitle.String, desc.String, series.String, isbn, authors, tags)
-	return err
+		bookID, title.String, subtitle.String, desc.String, series.String, isbn, authors, tags); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func joinMapped(ctx context.Context, s *Store, q string, bookID int64) (string, error) {
@@ -1107,26 +1250,37 @@ func (s *Store) SoftDeleteMissingFiles(ctx context.Context, libraryID int64, pre
 		return 0, err
 	}
 	defer tx.Rollback()
+	// Collect distinct bookIDs affected by missing files so we never touch unrelated physical/fileless books.
+	affectedSet := map[int64]bool{}
+	var affectedIDs []int64
 	for _, m := range missing {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM book_file WHERE id=?`, m.fileID); err != nil {
 			return 0, err
 		}
-	}
-	// Books with no remaining book files are soft-deleted.
-	var bookIDs []int64
-	brows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.id FROM book b
-		LEFT JOIN book_file bf ON bf.book_id=b.id AND bf.is_book=1
-		WHERE b.library_id=? AND b.deleted=0 AND bf.id IS NULL`, libraryID)
-	if err != nil {
-		return 0, err
-	}
-	for brows.Next() {
-		var id int64
-		if brows.Scan(&id) == nil {
-			bookIDs = append(bookIDs, id)
+		if !affectedSet[m.bookID] {
+			affectedSet[m.bookID] = true
+			affectedIDs = append(affectedIDs, m.bookID)
 		}
 	}
-	brows.Close()
+	// Books with no remaining book files (among affected, non-physical books) are soft-deleted.
+	var bookIDs []int64
+	if len(affectedIDs) > 0 {
+		affIn, affArgs := inClause(affectedIDs)
+		qArgs := append([]any{libraryID}, affArgs...)
+		brows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.id FROM book b
+			LEFT JOIN book_file bf ON bf.book_id=b.id AND bf.is_book=1
+			WHERE b.library_id=? AND b.deleted=0 AND COALESCE(b.is_physical, 0)=0 AND b.id IN (`+affIn+`) AND bf.id IS NULL`, qArgs...)
+		if err != nil {
+			return 0, err
+		}
+		for brows.Next() {
+			var id int64
+			if brows.Scan(&id) == nil {
+				bookIDs = append(bookIDs, id)
+			}
+		}
+		brows.Close()
+	}
 	if len(bookIDs) > 0 {
 		in, args := inClause(bookIDs)
 		if _, err := tx.ExecContext(ctx, `UPDATE book SET deleted=1, deleted_at=datetime('now') WHERE id IN (`+in+`)`, args...); err != nil {

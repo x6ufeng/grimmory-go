@@ -126,8 +126,6 @@ export class BookNavigationService {
         return 'ebook-reader';
       case 'CBX':
         return 'cbx-reader';
-      case 'AUDIOBOOK':
-        return 'audiobook-player';
       default:
         return null;
     }

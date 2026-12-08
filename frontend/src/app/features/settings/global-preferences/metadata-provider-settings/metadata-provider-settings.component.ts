@@ -11,7 +11,6 @@ import {MetadataCatalogService} from '../../../../shared/metadata/metadata-catal
 import type {MetadataProviderId} from '../../../../shared/metadata/metadata-providers';
 import {MetadataSourceQueryService} from '../../../metadata/sources/metadata-source-query.service';
 import {Select} from '@openng/optimus-ui/select';
-import {ExternalDocLinkComponent} from '../../../../shared/components/external-doc-link/external-doc-link.component';
 import { ToggleSwitch } from '@openng/optimus-ui/toggleswitch';
 import {TranslocoDirective, TranslocoPipe, TranslocoService} from '@jsverse/transloco';
 
@@ -24,7 +23,6 @@ import {TranslocoDirective, TranslocoPipe, TranslocoService} from '@jsverse/tran
     Button,
     FormsModule,
     Select,
-    ExternalDocLinkComponent,
     ToggleSwitch,
     TranslocoDirective,
     TranslocoPipe

@@ -453,36 +453,6 @@
               }
             </div>
 
-            @if (isAudiobook(book) && hasAudiobookMetadata(book)) {
-              @let audio = book.metadata!.audiobookMetadata!;
-              @if (book.metadata?.narrator) {
-                <div class="metadata-item">
-                  <span class="metadata-key">{{ t('audiobookNarrator') }}</span>
-                  <a class="metadata-value metadata-link" role="button" tabindex="0" (click)="goToNarrator(book.metadata!.narrator!)" (keydown.enter)="goToNarrator(book.metadata!.narrator!)">
-                    {{ book.metadata?.narrator }}
-                  </a>
-                </div>
-              }
-              @if (audio.durationSeconds) {
-                <div class="metadata-item">
-                  <span class="metadata-key">{{ t('audiobookDuration') }}</span>
-                  <span class="metadata-value">{{ formatDuration(audio.durationSeconds) }}</span>
-                </div>
-              }
-              @if (audio.chapterCount) {
-                <div class="metadata-item">
-                  <span class="metadata-key">{{ t('audiobookChapters') }}</span>
-                  <span class="metadata-value">{{ audio.chapterCount }}</span>
-                </div>
-              }
-              @if (book.metadata?.abridged !== null && book.metadata?.abridged !== undefined) {
-                <div class="metadata-item">
-                  <span class="metadata-key">{{ t('audiobookAbridged') }}</span>
-                  <span class="metadata-value">{{ book.metadata?.abridged ? t('abridged') : t('unabridged') }}</span>
-                </div>
-              }
-            }
-
             @if (hasDigitalFile(book)) {
               <div class="metadata-item">
                 <span class="metadata-key">{{ t('fileSizeLabel') }}</span>

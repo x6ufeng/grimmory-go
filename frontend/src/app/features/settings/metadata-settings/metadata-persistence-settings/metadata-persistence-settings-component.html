@@ -133,40 +133,6 @@
         }
       </div>
 
-      <div class="setting-item">
-        <div class="setting-header">
-          <p-toggleswitch
-            [formControl]="form.controls.saveToOriginalFile.controls.audiobook.controls.enabled"
-            (onChange)="onSaveToOriginalFileToggle('audiobook', $event.checked)" />
-          <span class="setting-label">{{ t('writeAudiobook') }}</span>
-        </div>
-        <p class="setting-description">
-          {{ t('writeAudiobookDesc') }}
-          <span class="setting-note">{{ t('writeAudiobookNote') }}</span>
-        </p>
-        @if (form.controls.saveToOriginalFile.controls.audiobook.controls.enabled.value) {
-          <div class="setting-options">
-            <div class="filesize-input">
-              <label for="metadata-persistence-audiobook-max-file-size">{{ t('maxFileSize') }}</label>
-              <input
-                id="metadata-persistence-audiobook-max-file-size"
-                type="number"
-                [formControl]="form.controls.saveToOriginalFile.controls.audiobook.controls.maxFileSizeInMb"
-                (change)="onFilesizeChange('audiobook')"
-                min="1"
-                max="2000"
-                class="filesize-field">
-              <span class="filesize-unit">MB</span>
-              <i
-                class="pi pi-info-circle"
-                [pTooltip]="t('maxFileSizeTooltip')"
-                tooltipPosition="right">
-              </i>
-            </div>
-          </div>
-        }
-      </div>
-
       @if (!isNetworkStorage) {
         <div class="setting-item">
           <div class="setting-header">

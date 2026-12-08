@@ -1,5 +1,5 @@
 import { MetadataProviderSpecificFields } from '../model/app-settings.model';
-import { METADATA_PROVIDER_FIELDS } from './metadata-fields';
+import { ACTIVE_METADATA_PROVIDER_FIELDS } from './metadata-fields';
 
 export type FieldType = 'string' | 'number' | 'array' | 'textarea' | 'boolean';
 
@@ -34,7 +34,7 @@ export const GENERIC_METADATA_FIELDS: MetadataFieldConfig[] = [
 
 export const ALL_METADATA_FIELDS: MetadataFieldConfig[] = [
   ...GENERIC_METADATA_FIELDS,
-  ...METADATA_PROVIDER_FIELDS.map((field): MetadataFieldConfig => ({
+  ...ACTIVE_METADATA_PROVIDER_FIELDS.map((field): MetadataFieldConfig => ({
     labelKey: field.labelKey,
     controlName: field.name,
     lockedKey: field.lockName,

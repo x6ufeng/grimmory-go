@@ -17,6 +17,10 @@ import (
 
 func (s *Server) komgaAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.appSettingBool(r.Context(), "komgaApiEnabled", false) {
+			writeErr(w, 404, "Komga API is disabled")
+			return
+		}
 		user, pass, ok := r.BasicAuth()
 		if !ok {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Grimmory Komga API"`)
@@ -34,6 +38,10 @@ func (s *Server) komgaAuth(next http.Handler) http.Handler {
 			writeErr(w, 401, "Authentication required")
 			return
 		}
+		if !row.Permissions.Admin && !row.Permissions.CanAccessOpds {
+			writeErr(w, 403, "Forbidden")
+			return
+		}
 		u := AuthUser{ID: row.ID, Username: row.Username, Row: row}
 		u.Permissions = row.Permissions
 		next.ServeHTTP(w, r.WithContext(withUser(r.Context(), u)))
@@ -41,19 +49,19 @@ func (s *Server) komgaAuth(next http.Handler) http.Handler {
 }
 
 func (s *Server) komgaLibraries(w http.ResponseWriter, r *http.Request) {
-	libs, err := s.Store.ListLibraries(r.Context())
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	libs, err := s.Store.UserLibraries(r.Context(), u.ID, u.Permissions.Admin)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
 	out := make([]map[string]any, 0, len(libs))
 	for _, l := range libs {
-		root := ""
-		if len(l.Paths) > 0 {
-			root = l.Paths[0].Path
-		}
 		out = append(out, map[string]any{
-			"id": strconv.FormatInt(l.ID, 10), "name": l.Name, "root": root, "unavailable": false,
+			"id": strconv.FormatInt(l.ID, 10), "name": l.Name, "root": "", "unavailable": false,
 			"scanCbx": true, "scanEpub": true, "scanPdf": true, "scanOnStartup": false,
 			"scanInterval": "NEVER", "scanForceModifiedTime": false,
 			"importComicInfoBook": true, "importComicInfoSeries": true, "importComicInfoCollection": false, "importComicInfoReadList": false,
@@ -633,12 +641,15 @@ func (s *Server) koboRateBook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "Not found")
 		return
 	}
+	if _, ok := s.requireBookAccess(w, r, u, bookID); !ok {
+		return
+	}
 	rating, _ := pathInt64(r, "rating")
 	if rating < 0 || rating > 5 {
 		writeErr(w, 400, "invalid rating")
 		return
 	}
-	_ = s.Store.SetPersonalRating(r.Context(), u.ID, bookID, int(rating))
+	_ = s.Store.SetPersonalRating(r.Context(), u.ID, bookID, int(rating)*2)
 	w.WriteHeader(200)
 }
 

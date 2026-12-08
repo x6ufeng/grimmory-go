@@ -23,12 +23,14 @@ import (
 
 // Hub fans out STOMP MESSAGE frames to subscribed clients.
 type Hub struct {
-	mu      sync.RWMutex
-	clients map[*client]struct{}
+	mu             sync.RWMutex
+	clients        map[*client]struct{}
+	OriginPatterns []string
 }
 
 type client struct {
 	conn    *websocket.Conn
+	subsMu  sync.RWMutex
 	subs    map[string]string // id -> destination
 	writeMu sync.Mutex
 	userID  int64
@@ -44,8 +46,12 @@ type AuthFunc func(headers map[string]string) (userID int64, ok bool)
 
 // ServeHTTP upgrades to WebSocket and speaks STOMP.
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request, auth AuthFunc) {
+	origins := h.OriginPatterns
+	if len(origins) == 0 {
+		origins = []string{"*"}
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		OriginPatterns: []string{"*"},
+		OriginPatterns: origins,
 	})
 	if err != nil {
 		return
@@ -89,10 +95,14 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request, auth AuthFunc) {
 				id := headers["id"]
 				dest := headers["destination"]
 				if id != "" && dest != "" {
+					c.subsMu.Lock()
 					c.subs[id] = dest
+					c.subsMu.Unlock()
 				}
 			case "UNSUBSCRIBE":
+				c.subsMu.Lock()
 				delete(c.subs, headers["id"])
+				c.subsMu.Unlock()
 			case "DISCONNECT":
 				return
 			case "SEND":
@@ -175,6 +185,7 @@ func (h *Hub) sendFiltered(destination, contentType string, body []byte, keep fu
 		}
 		matched := false
 		subID := ""
+		c.subsMu.RLock()
 		for id, dest := range c.subs {
 			if destMatches(dest, destination) {
 				matched = true
@@ -182,6 +193,7 @@ func (h *Hub) sendFiltered(destination, contentType string, body []byte, keep fu
 				break
 			}
 		}
+		c.subsMu.RUnlock()
 		if !matched {
 			continue
 		}

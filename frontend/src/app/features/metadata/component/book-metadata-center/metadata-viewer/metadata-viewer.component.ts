@@ -185,7 +185,7 @@ export class MetadataViewerComponent implements OnInit, AfterViewChecked {
     }
 
     const readableAlternatives = book.alternativeFormats?.filter(f =>
-      f.bookType && ['PDF', 'EPUB', 'FB2', 'MOBI', 'AZW3', 'CBX', 'AUDIOBOOK'].includes(f.bookType)
+      f.bookType && ['PDF', 'EPUB', 'FB2', 'MOBI', 'AZW3', 'CBX'].includes(f.bookType)
     ) ?? [];
     const uniqueAltTypes = [...new Set(readableAlternatives.map(f => f.bookType))];
 

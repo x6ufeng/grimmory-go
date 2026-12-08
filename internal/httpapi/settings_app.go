@@ -78,12 +78,46 @@ func (s *Server) loadAppSettings(ctx context.Context) (map[string]any, error) {
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 	settings, err := s.loadAppSettings(r.Context())
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
+	if !u.Permissions.Admin {
+		delete(settings, "oidcProviderClientSecret")
+		if mps := asMap(settings["metadataProviderSettings"]); mps != nil {
+			redacted := make(map[string]any, len(mps))
+			for prov, raw := range mps {
+				pm := asMap(raw)
+				if pm == nil {
+					redacted[prov] = raw
+					continue
+				}
+				cp := make(map[string]any, len(pm))
+				for k, v := range pm {
+					if k == "apiKey" || k == "cookie" {
+						continue
+					}
+					cp[k] = v
+				}
+				redacted[prov] = cp
+			}
+			settings["metadataProviderSettings"] = redacted
+		}
+	}
 	writeJSON(w, 200, settings)
+}
+
+func isMetadataSettingKey(name string) bool {
+	return strings.HasPrefix(name, "metadata") ||
+		name == "defaultMetadataRefreshOptions" ||
+		name == "libraryMetadataRefreshOptions" ||
+		name == "coverCroppingSettings" ||
+		name == "autoBookSearch"
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +142,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if len(updates) == 0 {
 		writeErr(w, 400, "Invalid request body")
 		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanManageGlobalPreferences {
+		for name := range updates {
+			if !isMetadataSettingKey(name) {
+				writeErr(w, 403, "Forbidden")
+				return
+			}
+		}
 	}
 	for name, value := range updates {
 		if name == "diskType" {

@@ -76,10 +76,6 @@ func convertToCBZAndWrite(srcPath string, md Metadata) (string, error) {
 }
 
 func rebuildAsCBZ(srcPath, dstPath string, xmlBytes []byte) error {
-	entries, err := listArchiveEntries(srcPath)
-	if err != nil {
-		return err
-	}
 	out, err := os.Create(dstPath)
 	if err != nil {
 		return err
@@ -88,27 +84,23 @@ func rebuildAsCBZ(srcPath, dstPath string, xmlBytes []byte) error {
 	zw := zip.NewWriter(out)
 	defer zw.Close()
 
-	comicInfoName := "ComicInfo.xml"
-	for _, name := range entries {
-		base := filepath.Base(name)
-		if strings.EqualFold(base, "ComicInfo.xml") {
-			comicInfoName = name
-			continue
-		}
-		if !isPathSafe(name) {
-			continue
-		}
-		data, err := readArchiveEntry(srcPath, name)
-		if err != nil {
-			return err
-		}
-		w, err := zw.Create(name)
-		if err != nil {
-			return err
-		}
-		if _, err := w.Write(data); err != nil {
-			return err
-		}
+	var comicInfoName string
+	ext := strings.ToLower(filepath.Ext(srcPath))
+	switch ext {
+	case ".cbz", ".zip":
+		comicInfoName, err = streamZipToZip(srcPath, zw)
+	case ".cbr", ".rar":
+		comicInfoName, err = streamRarToZip(srcPath, zw)
+	case ".cb7", ".7z":
+		comicInfoName, err = stream7zToZip(srcPath, zw)
+	default:
+		return fmt.Errorf("unsupported archive %s", ext)
+	}
+	if err != nil {
+		return err
+	}
+	if comicInfoName == "" {
+		comicInfoName = "ComicInfo.xml"
 	}
 	w, err := zw.Create(comicInfoName)
 	if err != nil {
@@ -120,129 +112,116 @@ func rebuildAsCBZ(srcPath, dstPath string, xmlBytes []byte) error {
 	return zw.Close()
 }
 
-func listArchiveEntries(path string) ([]string, error) {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".cbz", ".zip":
-		zr, err := zip.OpenReader(path)
-		if err != nil {
-			return nil, err
-		}
-		defer zr.Close()
-		var names []string
-		for _, f := range zr.File {
-			if !f.FileInfo().IsDir() {
-				names = append(names, f.Name)
-			}
-		}
-		return names, nil
-	case ".cbr", ".rar":
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		rr, err := rardecode.NewReader(f)
-		if err != nil {
-			return nil, err
-		}
-		var names []string
-		for {
-			hdr, err := rr.Next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, err
-			}
-			if hdr == nil || hdr.IsDir {
-				continue
-			}
-			names = append(names, hdr.Name)
-		}
-		return names, nil
-	case ".cb7", ".7z":
-		r, err := sevenzip.OpenReader(path)
-		if err != nil {
-			return nil, err
-		}
-		defer r.Close()
-		var names []string
-		for _, f := range r.File {
-			if f.FileInfo().IsDir() {
-				continue
-			}
-			names = append(names, f.Name)
-		}
-		return names, nil
-	default:
-		return nil, fmt.Errorf("unsupported archive %s", ext)
+func streamZipToZip(srcPath string, zw *zip.Writer) (string, error) {
+	zr, err := zip.OpenReader(srcPath)
+	if err != nil {
+		return "", err
 	}
+	defer zr.Close()
+	comicInfoName := ""
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if strings.EqualFold(filepath.Base(f.Name), "ComicInfo.xml") {
+			comicInfoName = f.Name
+			continue
+		}
+		if !isPathSafe(f.Name) {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		w, werr := zw.Create(f.Name)
+		if werr != nil {
+			rc.Close()
+			return "", werr
+		}
+		_, cerr := io.Copy(w, rc)
+		rc.Close()
+		if cerr != nil {
+			return "", cerr
+		}
+	}
+	return comicInfoName, nil
 }
 
-func readArchiveEntry(path, name string) ([]byte, error) {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".cbz", ".zip":
-		zr, err := zip.OpenReader(path)
-		if err != nil {
-			return nil, err
-		}
-		defer zr.Close()
-		for _, f := range zr.File {
-			if f.Name == name {
-				rc, err := f.Open()
-				if err != nil {
-					return nil, err
-				}
-				defer rc.Close()
-				return io.ReadAll(rc)
-			}
-		}
-		return nil, fmt.Errorf("entry not found: %s", name)
-	case ".cbr", ".rar":
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		rr, err := rardecode.NewReader(f)
-		if err != nil {
-			return nil, err
-		}
-		for {
-			hdr, err := rr.Next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, err
-			}
-			if hdr != nil && hdr.Name == name {
-				return io.ReadAll(rr)
-			}
-		}
-		return nil, fmt.Errorf("entry not found: %s", name)
-	case ".cb7", ".7z":
-		r, err := sevenzip.OpenReader(path)
-		if err != nil {
-			return nil, err
-		}
-		defer r.Close()
-		for _, f := range r.File {
-			if f.Name == name {
-				rc, err := f.Open()
-				if err != nil {
-					return nil, err
-				}
-				defer rc.Close()
-				return io.ReadAll(rc)
-			}
-		}
-		return nil, fmt.Errorf("entry not found: %s", name)
-	default:
-		return nil, fmt.Errorf("unsupported archive %s", ext)
+func streamRarToZip(srcPath string, zw *zip.Writer) (string, error) {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return "", err
 	}
+	defer f.Close()
+	rr, err := rardecode.NewReader(f)
+	if err != nil {
+		return "", err
+	}
+	comicInfoName := ""
+	for {
+		hdr, err := rr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if hdr == nil || hdr.IsDir {
+			continue
+		}
+		if strings.EqualFold(filepath.Base(hdr.Name), "ComicInfo.xml") {
+			comicInfoName = hdr.Name
+			continue
+		}
+		if !isPathSafe(hdr.Name) {
+			continue
+		}
+		w, err := zw.Create(hdr.Name)
+		if err != nil {
+			return "", err
+		}
+		if _, err := io.Copy(w, rr); err != nil {
+			return "", err
+		}
+	}
+	return comicInfoName, nil
+}
+
+func stream7zToZip(srcPath string, zw *zip.Writer) (string, error) {
+	r, err := sevenzip.OpenReader(srcPath)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	comicInfoName := ""
+	for _, f := range r.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if strings.EqualFold(filepath.Base(f.Name), "ComicInfo.xml") {
+			comicInfoName = f.Name
+			continue
+		}
+		if !isPathSafe(f.Name) {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return "", err
+		}
+		w, werr := zw.Create(f.Name)
+		if werr != nil {
+			rc.Close()
+			return "", werr
+		}
+		_, cerr := io.Copy(w, rc)
+		rc.Close()
+		if cerr != nil {
+			return "", cerr
+		}
+	}
+	return comicInfoName, nil
 }
 
 func replaceExt(path, newExt string) string {

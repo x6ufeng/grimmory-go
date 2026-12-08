@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/x6ufeng/grimmory-go/internal/auth"
 	"github.com/x6ufeng/grimmory-go/internal/model"
@@ -202,9 +203,22 @@ func (s *Server) loginRemote(w http.ResponseWriter, r *http.Request) {
 		if email == "" {
 			email = username + "@localhost"
 		}
+		perms := model.Permissions{CanDownload: true}
+		if adminGroup := strings.TrimSpace(s.Cfg.RemoteAuth.AdminGroup); adminGroup != "" && s.Cfg.RemoteAuth.HeaderGroups != "" {
+			delim := s.Cfg.RemoteAuth.GroupsDelim
+			if delim == "" {
+				delim = ","
+			}
+			for _, g := range strings.Split(r.Header.Get(s.Cfg.RemoteAuth.HeaderGroups), delim) {
+				if strings.TrimSpace(g) == adminGroup {
+					perms = model.AdminPermissions()
+					break
+				}
+			}
+		}
 		_, err = s.Store.CreateUser(r.Context(), model.UserCreateRequest{
 			Username: username, Password: auth.NewRefreshToken()[:16] + "Aa1!", Name: name, Email: email,
-		}, model.AdminPermissions(), nil)
+		}, perms, nil)
 		if err != nil {
 			storeErr(w, err)
 			return

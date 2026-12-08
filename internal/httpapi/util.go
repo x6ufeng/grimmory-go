@@ -143,3 +143,108 @@ func requireUser(w http.ResponseWriter, r *http.Request) (AuthUser, bool) {
 	}
 	return u, true
 }
+
+func (s *Server) userCanAccessLibrary(ctx context.Context, u AuthUser, libID int64) bool {
+	if u.Permissions.Admin {
+		return true
+	}
+	return s.Store.UserCanAccessLibrary(ctx, u.ID, libID, false)
+}
+
+func (s *Server) allowedLibraryIDs(ctx context.Context, u AuthUser) (map[int64]bool, bool) {
+	if u.Permissions.Admin {
+		return nil, true
+	}
+	libs, err := s.Store.UserLibraries(ctx, u.ID, false)
+	if err != nil {
+		return map[int64]bool{}, false
+	}
+	allowed := make(map[int64]bool, len(libs))
+	for _, l := range libs {
+		allowed[l.ID] = true
+	}
+	return allowed, false
+}
+
+func (s *Server) filterBooksByLibrary(ctx context.Context, u AuthUser, books []model.Book) []model.Book {
+	allowed, unrestricted := s.allowedLibraryIDs(ctx, u)
+	if unrestricted {
+		return books
+	}
+	out := make([]model.Book, 0, len(books))
+	for _, b := range books {
+		if allowed[b.LibraryID] {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func (s *Server) requireBookAccess(w http.ResponseWriter, r *http.Request, u AuthUser, bookID int64) (*model.Book, bool) {
+	b, err := s.Store.GetBook(r.Context(), bookID, u.ID)
+	if err != nil {
+		storeErr(w, err)
+		return nil, false
+	}
+	if !s.userCanAccessLibrary(r.Context(), u, b.LibraryID) {
+		writeErr(w, http.StatusForbidden, "Forbidden")
+		return nil, false
+	}
+	allowed, err := s.bookAllowedForUser(r.Context(), u.ID, b)
+	if err != nil {
+		storeErr(w, err)
+		return nil, false
+	}
+	if !allowed {
+		writeErr(w, http.StatusForbidden, "Book is restricted for your account")
+		return nil, false
+	}
+	return b, true
+}
+
+func (s *Server) appSettingBool(ctx context.Context, key string, def bool) bool {
+	settings, err := s.loadAppSettings(ctx)
+	if err != nil {
+		return def
+	}
+	v, ok := settings[key]
+	if !ok || v == nil {
+		return def
+	}
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return def
+}
+
+func (s *Server) resolveBookFile(ctx context.Context, bookID int64, bookType string, fileID int64) (*model.BookFile, error) {
+	if fileID > 0 {
+		return s.Store.GetBookFile(ctx, bookID, fileID)
+	}
+	want := strings.ToUpper(strings.TrimSpace(bookType))
+	if want != "" {
+		files, err := s.Store.ListBookFiles(ctx, bookID, boolPtr(true))
+		if err != nil {
+			return nil, err
+		}
+		var best *model.BookFile
+		for i := range files {
+			f := &files[i]
+			bt := strings.ToUpper(strings.TrimSpace(f.BookType))
+			ext := strings.ToUpper(strings.TrimSpace(strings.TrimPrefix(f.Extension, ".")))
+			match := bt == want || ext == want
+			if !match && want == "CBX" {
+				match = bt == "CBX" || bt == "CBZ" || bt == "CBR" || bt == "CB7" ||
+					ext == "CBZ" || ext == "CBR" || ext == "CB7"
+			}
+			if match && (best == nil || f.ID < best.ID) {
+				best = f
+			}
+		}
+		if best == nil {
+			return nil, store.ErrNotFound
+		}
+		return best, nil
+	}
+	return s.Store.GetPrimaryFile(ctx, bookID)
+}

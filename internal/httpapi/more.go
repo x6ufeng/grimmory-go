@@ -113,11 +113,17 @@ func (s *Server) shelfBooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := pathInt64(r, "shelfId")
+	if _, err := s.Store.GetShelf(r.Context(), id, u.ID); err != nil {
+		storeErr(w, err)
+		return
+	}
 	books, _, err := s.Store.ListBooks(r.Context(), u.ID, nil, "", 0, 0, "")
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
+	books = s.filterBooksByLibrary(r.Context(), u, books)
+	books, _ = s.filterBooksForUser(r.Context(), u.ID, books)
 	var out []model.Book
 	for _, b := range books {
 		for _, sh := range b.Shelves {
@@ -278,12 +284,20 @@ func (s *Server) updateAnnotation(w http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := pathInt64(r, "id")
 	var a model.Annotation
-	_ = readJSON(r, &a)
+	if err := readJSON(r, &a); err != nil {
+		writeErr(w, 400, "Invalid request body")
+		return
+	}
 	if err := s.Store.UpdateAnnotation(r.Context(), u.ID, id, a); err != nil {
 		storeErr(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	updated, err := s.Store.GetAnnotation(r.Context(), u.ID, id)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, updated)
 }
 
 func (s *Server) deleteAnnotation(w http.ResponseWriter, r *http.Request) {
@@ -297,45 +311,6 @@ func (s *Server) deleteAnnotation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
-	items, err := s.Store.ListTasks(r.Context())
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, items)
-}
-
-func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
-	u, ok := requireUser(w, r)
-	if !ok {
-		return
-	}
-	if !u.Permissions.Admin && !u.Permissions.CanAccessTaskManager {
-		writeErr(w, 403, "Forbidden")
-		return
-	}
-	var body struct {
-		Type      string `json:"type"`
-		LibraryID int64  `json:"libraryId"`
-	}
-	_ = readJSON(r, &body)
-	switch strings.ToUpper(body.Type) {
-	case "LIBRARY_SCAN", "SCAN", "REFRESH_LIBRARY":
-		if body.LibraryID != 0 {
-			go s.scanLibrary(body.LibraryID, u.ID)
-		} else {
-			libs, _ := s.Store.ListLibraries(r.Context())
-			for _, lib := range libs {
-				go s.scanLibrary(lib.ID, u.ID)
-			}
-		}
-	case "BOOKDROP_SCAN":
-		go func() { _, _ = scan.Bookdrop(background(), s.Store, s.Layout) }()
-	}
-	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 
 func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request) {
@@ -356,24 +331,63 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "libraryId is required")
 		return
 	}
+	if !s.userCanAccessLibrary(r.Context(), u, libraryID) {
+		writeErr(w, 403, "Forbidden")
+		return
+	}
 	lib, err := s.Store.GetLibrary(r.Context(), libraryID)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
 	dest := s.Layout.BookdropDir
-	if len(lib.Paths) > 0 {
+	var pathID *int64
+	if rawPathID := strings.TrimSpace(r.FormValue("pathId")); rawPathID != "" {
+		pid, perr := strconv.ParseInt(rawPathID, 10, 64)
+		if perr != nil || pid <= 0 {
+			writeErr(w, 400, "invalid pathId")
+			return
+		}
+		found := false
+		for _, lp := range lib.Paths {
+			if lp.ID == pid {
+				dest = lp.Path
+				idCopy := lp.ID
+				pathID = &idCopy
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeErr(w, 400, "pathId does not belong to library")
+			return
+		}
+	} else if len(lib.Paths) > 0 {
 		dest = lib.Paths[0].Path
+		idCopy := lib.Paths[0].ID
+		pathID = &idCopy
 	}
 	_ = os.MkdirAll(dest, 0o755)
 	var imported []int64
 	for _, fhs := range r.MultipartForm.File {
 		for _, fh := range fhs {
+			base := filepath.Base(fh.Filename)
+			if base == "" || base == "." || base == ".." {
+				writeErr(w, 400, "invalid filename")
+				return
+			}
+			ext := strings.ToLower(filepath.Ext(base))
+			isFBZ := strings.HasSuffix(strings.ToLower(base), ".fb2.zip") || ext == ".fbz"
+			if !storage.IsBookExtension(ext) && !isFBZ {
+				writeErr(w, 400, "unsupported file extension: "+ext)
+				return
+			}
 			src, err := fh.Open()
 			if err != nil {
 				continue
 			}
-			outPath := filepath.Join(dest, filepath.Base(fh.Filename))
+			outPath := filepath.Join(dest, base)
+			s.suppressWatchPath(outPath)
 			out, err := os.Create(outPath)
 			if err != nil {
 				src.Close()
@@ -382,10 +396,6 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(out, src)
 			out.Close()
 			src.Close()
-			var pathID *int64
-			if len(lib.Paths) > 0 {
-				pathID = &lib.Paths[0].ID
-			}
 			if id, err := scan.ImportOne(r.Context(), s.Store, s.Layout, libraryID, pathID, outPath); err == nil {
 				imported = append(imported, id)
 			}
@@ -395,9 +405,16 @@ func (s *Server) uploadFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cbxPage(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 	id, _ := pathInt64(r, "bookId")
+	if _, ok := s.requireBookAccess(w, r, u, id); !ok {
+		return
+	}
 	page, _ := pathInt64(r, "pageNumber")
-	f, err := s.Store.GetPrimaryFile(r.Context(), id)
+	f, err := s.resolveBookFile(r.Context(), id, r.URL.Query().Get("bookType"), 0)
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -415,6 +432,7 @@ func (s *Server) cbxPage(w http.ResponseWriter, r *http.Request) {
 	if ctype != "" {
 		w.Header().Set("Content-Type", ctype)
 	}
+	w.Header().Set("Cache-Control", "private, max-age=3600")
 	_, _ = io.Copy(w, rc)
 }
 
@@ -476,12 +494,23 @@ func (s *Server) updateKoboSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) opdsAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.appSettingBool(r.Context(), "opdsServerEnabled", false) {
+			writeErr(w, 404, "OPDS is disabled")
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "search.opds") {
 			next.ServeHTTP(w, r)
 			return
 		}
 		if tok := bearerToken(r); tok != "" {
-			s.jwtAuth(next).ServeHTTP(w, r)
+			s.jwtAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				u, ok := currentUser(r)
+				if !ok || (!u.Permissions.Admin && !u.Permissions.CanAccessOpds) {
+					writeErr(w, 403, "Forbidden")
+					return
+				}
+				next.ServeHTTP(w, r)
+			})).ServeHTTP(w, r)
 			return
 		}
 		user, pass, ok := r.BasicAuth()
@@ -513,6 +542,10 @@ func (s *Server) opdsAuth(next http.Handler) http.Handler {
 			return
 		}
 		if !u.Permissions.Admin && !u.Permissions.CanAccessOpds {
+			writeErr(w, 403, "Forbidden")
+			return
+		}
+		if !u.Permissions.Admin && !u.Permissions.CanSyncKobo {
 			writeErr(w, 403, "Forbidden")
 			return
 		}
@@ -738,6 +771,10 @@ func (s *Server) koboAuth(next http.Handler) http.Handler {
 		u, err := s.Store.GetUserByID(r.Context(), userID)
 		if err != nil {
 			writeErr(w, 401, "Unauthorized")
+			return
+		}
+		if !u.Permissions.Admin && !u.Permissions.CanSyncKobo {
+			writeErr(w, 403, "Forbidden")
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(withUser(r.Context(), AuthUser{ID: u.ID, Username: u.Username, Permissions: u.Permissions, Row: u})))

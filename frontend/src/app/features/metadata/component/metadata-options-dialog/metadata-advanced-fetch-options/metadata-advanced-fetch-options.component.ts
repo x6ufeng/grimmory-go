@@ -14,7 +14,7 @@ import {
 import {Tooltip} from '@openng/optimus-ui/tooltip';
 import {TranslocoDirective, TranslocoService} from '@jsverse/transloco';
 
-import {METADATA_PROVIDER_FIELDS} from '../../../../../shared/metadata';
+import {ACTIVE_METADATA_PROVIDER_FIELDS, METADATA_PROVIDER_FIELDS} from '../../../../../shared/metadata';
 import type {MetadataProviderId} from '../../../../../shared/metadata/metadata-providers';
 import {MetadataSourceQueryService} from '../../../sources/metadata-source-query.service';
 
@@ -43,7 +43,7 @@ export class MetadataAdvancedFetchOptionsComponent implements OnChanges {
   ];
 
   readonly providerSpecificFields: (keyof FieldOptions)[] = [
-    ...METADATA_PROVIDER_FIELDS.map(field => field.name),
+    ...ACTIVE_METADATA_PROVIDER_FIELDS.map(field => field.name),
     'moods', 'tags',
   ];
 
@@ -247,8 +247,8 @@ export class MetadataAdvancedFetchOptionsComponent implements OnChanges {
       'pageCount': 'Page Count',
       'rating': 'Rating',
       'reviewCount': 'Review Count',
-      'moods': 'Moods (Hardcover)',
-      'tags': 'Tags (Hardcover)'
+      'moods': this.t.translate('book.fields.mood'),
+      'tags': this.t.translate('book.fields.tag')
     };
 
     if (fieldLabels[field]) return fieldLabels[field];

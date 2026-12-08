@@ -3,6 +3,7 @@
 package pathpattern
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -100,7 +101,33 @@ func Resolve(pattern string, in Input) string {
 		!strings.Contains(pattern, "{currentFilename}") && ext != "" {
 		resolved += "." + ext
 	}
-	return filepath.ToSlash(filepath.Clean(resolved))
+	cleaned := filepath.ToSlash(filepath.Clean(resolved))
+	cleaned = strings.TrimLeft(cleaned, "/")
+	for strings.HasPrefix(cleaned, "../") || cleaned == ".." {
+		cleaned = strings.TrimPrefix(cleaned, "../")
+		cleaned = strings.TrimPrefix(cleaned, "..")
+	}
+	if cleaned == "" || cleaned == "." {
+		return "untitled"
+	}
+	return cleaned
+}
+
+// SafeJoin joins rel onto root and verifies the resulting path stays within root.
+func SafeJoin(root, rel string) (string, error) {
+	absRoot, err := filepath.Abs(filepath.Clean(root))
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(absRoot, filepath.FromSlash(rel))
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	if absTarget != absRoot && !strings.HasPrefix(absTarget, absRoot+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q escapes root %q", rel, root)
+	}
+	return absTarget, nil
 }
 
 func expandOptional(pattern string, values map[string]string) string {
@@ -181,6 +208,7 @@ func sanitize(s string) string {
 	s = strings.TrimSpace(s)
 	s = controlChars.ReplaceAllString(s, "")
 	s = invalidChars.ReplaceAllString(s, "_")
+	s = strings.ReplaceAll(s, "..", "_")
 	s = strings.Join(strings.Fields(s), " ")
 	return s
 }

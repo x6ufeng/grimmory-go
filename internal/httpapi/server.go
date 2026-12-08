@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -29,11 +31,20 @@ type Server struct {
 	Layout storage.Layout
 	Secret string
 
-	Hub *ws.Hub
+	Hub   *ws.Hub
+	hubMu sync.Mutex
 
 	Watcher *fswatch.Watcher
 
 	scanMu sync.Mutex
+
+	taskMu           sync.Mutex
+	taskCancels      map[string]context.CancelFunc
+	runningTaskTypes map[string]string
+
+	watchMu          sync.Mutex
+	pendingDeletions map[string]*pendingDeletion
+	deleteGraceDelay time.Duration
 }
 
 func (s *Server) Handler() http.Handler {
@@ -42,6 +53,13 @@ func (s *Server) Handler() http.Handler {
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(s.cors())
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+			w.Header().Set("Cross-Origin-Embedder-Policy", "credentialless")
+			next.ServeHTTP(w, req)
+		})
+	})
 
 	// Public
 	r.Get("/api/v1/healthcheck", s.health)
@@ -211,7 +229,7 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/api/v1/books/bulk-generate-custom-covers", s.bulkCoverOp("custom"))
 		r.Post("/api/v1/books/bulk-upload-cover", s.bulkUploadCover)
 		r.Post("/api/v1/books/{bookId}/regenerate-cover", s.regenerateCover)
-		r.Post("/api/v1/books/{bookId}/generate-custom-cover", s.regenerateCover)
+		r.Post("/api/v1/books/{bookId}/generate-custom-cover", s.generateCustomCover)
 		r.Post("/api/v1/books/{bookId}/regenerate-audiobook-cover", s.regenerateCover)
 		r.Post("/api/v1/books/{bookId}/generate-custom-audiobook-cover", s.regenerateCover)
 		r.Get("/api/v1/books/{bookId}/files", s.listBookFiles)
@@ -257,6 +275,7 @@ func (s *Server) Handler() http.Handler {
 		r.Put("/api/v1/app/books/{bookId}/rating", s.putRatingOne)
 
 		r.Get("/api/v1/media/book/{bookId}/cover", s.serveCover)
+		r.Get("/api/v1/media/book/{bookId}/backup-cover", s.serveBackupCover)
 		r.Get("/api/v1/media/book/{bookId}/thumbnail", s.serveThumbnail)
 		r.Post("/api/v1/books/{bookId}/metadata/cover/upload", s.uploadCover)
 		r.Post("/api/v1/books/{bookId}/metadata/cover/from-url", s.coverFromURL)
@@ -467,14 +486,13 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/api/v1/cbx/{bookId}/page-info", s.cbxPageInfo)
 		r.Get("/api/v1/cbx/{bookId}/page-dimensions", s.cbxPageDimensions)
 		r.Get("/api/v1/epub/{bookId}/info", s.epubInfo)
-		r.Get("/api/v1/epub/{bookId}/file/{*filePath}", s.epubFileWildcard)
 		r.Get("/api/v1/metadata/providers/{provider}/fetch/{providerItemId}", s.metadataProviderFetch)
 		r.Get("/api/v1/pdf/{bookId}/info", s.pdfInfo)
 		r.Get("/api/v1/pdf/{bookId}/pages", s.pdfPages)
 		r.Get("/api/v1/reading-sessions/book/{bookId}", s.readingSessionsForBook)
-		r.Get("/api/v1/koreader-users/me", s.koreaderMe)
 		r.Put("/api/v1/koreader-users/me", s.koreaderUpdateMe)
 		r.Patch("/api/v1/koreader-users/me/sync", s.koreaderSyncToggle)
+		r.Patch("/api/v1/koreader-users/me/sync-progress-with-grimmory", s.koreaderSyncWithGrimmory)
 		r.Post("/api/v1/auth/oidc", s.oidcPostAlias)
 		r.Post("/api/v1/authors", s.createAuthor)
 		r.Post("/api/v1/books", s.createBookAlias)
@@ -513,8 +531,7 @@ func (s *Server) Handler() http.Handler {
 		r.Post("/api/v1/books/{bookId}/metadata/audiobook-cover/upload", s.uploadAudiobookCover)
 
 		// Reader streaming (JWT also accepted as ?token=)
-		r.Get("/api/v1/epub/{bookId}/file", s.downloadBook)
-		r.Get("/api/v1/epub/{bookId}/file/*", s.downloadBook)
+		r.Get("/api/v1/epub/{bookId}/file/*", s.epubFileWildcard)
 		r.Get("/api/v1/pdf/{bookId}/file", s.downloadBook)
 		r.Get("/api/v1/cbx/{bookId}/pages/{pageNumber}", s.cbxPage)
 		r.Get("/api/v1/media/book/{bookId}/cbx/pages/{pageNumber}", s.cbxPage)
@@ -561,7 +578,11 @@ func (s *Server) mountFrontend(r chi.Router) {
 	}
 	root := http.Dir(webDir)
 	fileServer := http.FileServer(root)
-	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
+	r.Handle("/*", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet && req.Method != http.MethodHead {
+			http.NotFound(w, req)
+			return
+		}
 		if strings.HasPrefix(req.URL.Path, "/api/") || strings.HasPrefix(req.URL.Path, "/komga/") {
 			http.NotFound(w, req)
 			return
@@ -572,6 +593,9 @@ func (s *Server) mountFrontend(r chi.Router) {
 				stat, _ := f.(fs.File).Stat()
 				if stat != nil && !stat.IsDir() {
 					f.Close()
+					if p == "index.html" || p == "ngsw.json" {
+						w.Header().Set("Cache-Control", "no-store")
+					}
 					fileServer.ServeHTTP(w, req)
 					return
 				}
@@ -582,29 +606,9 @@ func (s *Server) mountFrontend(r chi.Router) {
 				}
 			}
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		http.ServeFile(w, req, index)
-	})
-}
-
-func (s *Server) placeholderIndex(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>Grimmory Go</title>
-<style>body{font-family:system-ui,sans-serif;max-width:42rem;margin:4rem auto;padding:0 1.25rem;line-height:1.5;color:#1b1b1b}
-code{background:#f3f3f3;padding:.1rem .3rem;border-radius:4px}</style></head>
-<body>
-<h1>Grimmory Go</h1>
-<p>The Go library server is running. Point the original Angular frontend at this origin, or drop a production build into <code>web/dist</code> and restart.</p>
-<ul>
-<li><a href="/api/v1/healthcheck">Healthcheck</a></li>
-<li>First-run setup: <code>POST /api/v1/setup</code></li>
-<li>Sign in: <code>POST /api/v1/auth/login</code></li>
-</ul>
-</body></html>`)
+	}))
 }
 
 func (s *Server) apiDocs(w http.ResponseWriter, r *http.Request) {

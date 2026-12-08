@@ -8,7 +8,7 @@ import {
 } from '../../../shared/browse/facet-ranges';
 import {browseFieldIndex, type AssertNever, type BrowseField, type BrowseMissingFieldKeys} from '../../../shared/browse/fields';
 import {browseFacetEntityIcon, LIBRARY_FACET, type BrowseFacetEntityLookup} from '../../../shared/browse/entity-facets';
-import {type MetadataProviderScoreFieldName} from '../../../shared/metadata/metadata-fields';
+import {ACTIVE_METADATA_PROVIDER_SCORE_FIELDS, type MetadataProviderScoreFieldName} from '../../../shared/metadata/metadata-fields';
 import {AppSettingsService} from '../../../shared/service/app-settings.service';
 import {formatFileSizeKb} from '../../../shared/util/file-size';
 import {bookProgressPercentage} from '../data/book-actions';
@@ -466,16 +466,32 @@ export function bookColumn(key: BookColumnKey): ColumnEntry {
 
 export const COLUMNS: readonly ColumnEntry[] = COLUMN_ORDER.map(bookColumn);
 
+const ACTIVE_SCORE_FIELD_KEYS = new Set<string>(ACTIVE_METADATA_PROVIDER_SCORE_FIELDS.map(field => field.name));
+
+const ALWAYS_HIDDEN_BROWSE_KEYS: ReadonlySet<string> = new Set([
+  'match_score',
+  'narrator',
+  ...(FIELDS as readonly BookBrowseField[])
+    .filter(field => field.providerKey && !ACTIVE_SCORE_FIELD_KEYS.has(field.providerKey))
+    .flatMap(field => [field.facet?.key, field.sort?.key, field.column?.key].filter((key): key is string => key !== undefined)),
+]);
+
 export function injectHiddenProviderFieldKeys(): Signal<ReadonlySet<string>> {
   const appSettingsService = inject(AppSettingsService);
   const fields: readonly BookBrowseField[] = FIELDS;
   return computed(() => {
     const enabled = appSettingsService.appSettings()?.metadataProviderSpecificFields;
+    const hidden = new Set(ALWAYS_HIDDEN_BROWSE_KEYS);
     if (!enabled) {
-      return new Set();
+      return hidden;
     }
-    return new Set(fields
-      .filter(field => field.providerKey && !enabled[field.providerKey])
-      .flatMap(field => [field.facet?.key, field.sort?.key, field.column?.key].filter(key => key !== undefined)));
+    for (const field of fields) {
+      if (field.providerKey && !enabled[field.providerKey]) {
+        if (field.facet?.key) hidden.add(field.facet.key);
+        if (field.sort?.key) hidden.add(field.sort.key);
+        if (field.column?.key) hidden.add(field.column.key);
+      }
+    }
+    return hidden;
   });
 }

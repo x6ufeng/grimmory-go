@@ -105,19 +105,17 @@ func (s *Server) koboLibrarySync(w http.ResponseWriter, r *http.Request) {
 	if truncated {
 		page = queue[:koboSyncPageSize]
 	}
-	// Advance the seen-map so the next round only reports what remains.
+	// Advance the seen-map ONLY for deltas emitted in this page so books 101+ are
+	// delivered on subsequent sync rounds.
 	nextSeen := map[int64]string{}
 	for k, v := range seen {
 		nextSeen[k] = v
 	}
-	for _, d := range queue {
-		_ = d
-	}
-	for id, rev := range present {
-		nextSeen[id] = rev
-	}
 	for _, d := range page {
-		if d.kind == "removed" {
+		switch d.kind {
+		case "new", "changed":
+			nextSeen[d.id] = d.rev
+		case "removed":
 			delete(nextSeen, d.id)
 		}
 	}
@@ -229,7 +227,7 @@ func (s *Server) koboTags(r *http.Request, userID int64) []map[string]any {
 				continue
 			}
 			sid := fmt.Sprintf("%d", id)
-			items = append(items, map[string]any{"RevisionId": sid, "Type": "Book"})
+			items = append(items, map[string]any{"RevisionId": sid, "Type": "ProductRevisionTagItem"})
 		}
 		tagID := fmt.Sprintf("BL-S-%d", sh.ID)
 		out = append(out, map[string]any{
@@ -253,7 +251,10 @@ func (s *Server) koboTags(r *http.Request, userID int64) []map[string]any {
 				continue
 			}
 			sid := fmt.Sprintf("%d", id)
-			items = append(items, map[string]any{"RevisionId": sid, "Type": "Book"})
+			items = append(items, map[string]any{"RevisionId": sid, "Type": "ProductRevisionTagItem"})
+			if len(items) >= 250 {
+				break
+			}
 		}
 		out = append(out, map[string]any{
 			"ChangedTag": map[string]any{
@@ -353,6 +354,10 @@ func (s *Server) koreaderUserInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !u.Permissions.Admin && !u.Permissions.CanSyncKoReader {
+		writeErr(w, 403, "Forbidden")
+		return
+	}
 	dto, err := s.Store.KoreaderMe(r.Context(), u.ID, u.Username)
 	if err != nil {
 		storeErr(w, err)
@@ -392,7 +397,12 @@ func koreaderUserID(r *http.Request) int64 {
 }
 
 func (s *Server) koreaderAuthCheck(w http.ResponseWriter, r *http.Request) {
-	w.WriteHeader(http.StatusOK)
+	u, ok := currentUser(r)
+	if !ok {
+		writeErr(w, 401, "Unauthorized")
+		return
+	}
+	writeJSON(w, 200, map[string]string{"username": u.Username})
 }
 
 func (s *Server) koreaderCreateUser(w http.ResponseWriter, r *http.Request) {
@@ -433,7 +443,11 @@ func (s *Server) koreaderGetProgress(w http.ResponseWriter, r *http.Request) {
 	hash := pathParam(r, "bookHash")
 	p, err := s.Store.GetKoreaderProgress(r.Context(), kid, hash)
 	if err != nil {
-		writeJSON(w, 200, map[string]any{"document": hash, "progress": "0", "percentage": 0})
+		if err == store.ErrNotFound {
+			writeErr(w, 404, "Progress not found")
+			return
+		}
+		storeErr(w, err)
 		return
 	}
 	writeJSON(w, 200, p)

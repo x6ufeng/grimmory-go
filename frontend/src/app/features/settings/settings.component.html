@@ -38,11 +38,6 @@
                 <i class="pi pi-sitemap"></i> {{ t('patterns') }}
               </p-tab>
             }
-            @if (canOpenTab(SettingsTab.AuthenticationSettings)) {
-              <p-tab [value]="SettingsTab.AuthenticationSettings">
-                <i class="pi pi-lock"></i> {{ t('authentication') }}
-              </p-tab>
-            }
             @if (canOpenTab(SettingsTab.Tasks)) {
               <p-tab [value]="SettingsTab.Tasks">
                 <i class="pi pi-list-check"></i> {{ t('tasks') }}
@@ -51,11 +46,6 @@
             @if (canOpenTab(SettingsTab.AuditLogs)) {
               <p-tab [value]="SettingsTab.AuditLogs">
                 <i class="pi pi-history"></i> {{ t('auditLogs') }}
-              </p-tab>
-            }
-            @if (canOpenTab(SettingsTab.OpdsV2)) {
-              <p-tab [value]="SettingsTab.OpdsV2">
-                <i class="pi pi-globe"></i> {{ t('opds') }}
               </p-tab>
             }
             @if (canOpenTab(SettingsTab.DeviceSettings)) {
@@ -120,14 +110,6 @@
               </p-tabpanel>
             }
 
-            @if (canOpenTab(SettingsTab.AuthenticationSettings)) {
-              <p-tabpanel [value]="SettingsTab.AuthenticationSettings">
-                @if (visitedTabs().has(SettingsTab.AuthenticationSettings)) {
-                  <app-authentication-settings />
-                }
-              </p-tabpanel>
-            }
-
             @if (canOpenTab(SettingsTab.Tasks)) {
               <p-tabpanel [value]="SettingsTab.Tasks">
                 @if (visitedTabs().has(SettingsTab.Tasks)) {
@@ -140,14 +122,6 @@
               <p-tabpanel [value]="SettingsTab.AuditLogs">
                 @if (visitedTabs().has(SettingsTab.AuditLogs)) {
                   <app-audit-logs />
-                }
-              </p-tabpanel>
-            }
-
-            @if (canOpenTab(SettingsTab.OpdsV2)) {
-              <p-tabpanel [value]="SettingsTab.OpdsV2">
-                @if (visitedTabs().has(SettingsTab.OpdsV2)) {
-                  <app-opds-settings />
                 }
               </p-tabpanel>
             }

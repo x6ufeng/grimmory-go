@@ -217,15 +217,6 @@
                           [pTooltip]="t('readTooltip')"
                           tooltipPosition="top"
                           (onClick)="readBook(currentBook)" />
-                      } @else if (currentBook.primaryFile.bookType === 'AUDIOBOOK') {
-                        <p-button
-                          icon="pi pi-play"
-                          size="small"
-                          text
-                          severity="primary"
-                          [pTooltip]="t('playTooltip')"
-                          tooltipPosition="top"
-                          (onClick)="readBook(currentBook)" />
                       }
                       <p-button
                         icon="pi pi-download"
@@ -296,15 +287,6 @@
                             text
                             severity="primary"
                             [pTooltip]="t('readTooltip')"
-                            tooltipPosition="top"
-                            (onClick)="readBook(currentBook, {bookType: format.bookType})" />
-                        } @else if (format.bookType === 'AUDIOBOOK') {
-                          <p-button
-                            icon="pi pi-play"
-                            size="small"
-                            text
-                            severity="primary"
-                            [pTooltip]="t('playTooltip')"
                             tooltipPosition="top"
                             (onClick)="readBook(currentBook, {bookType: format.bookType})" />
                         }

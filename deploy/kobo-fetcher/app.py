@@ -23,7 +23,7 @@ import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 from curl_cffi import requests as cr
 
@@ -54,12 +54,20 @@ def _is_challenge(status, text):
     return status in (403, 429, 503) and ("Challenged" in text[:5000] or "challenge-platform" in text or "cf-chl" in text)
 
 
+def _is_allowed_url(url):
+    t = urlparse(url)
+    return t.scheme == "https" and (t.hostname or "").lower() in ALLOWED_HOSTS
+
+
 def fetch(url, lang=None):
+    if lang:
+        lang = lang.replace("\r", "").replace("\n", "").strip()
     key = (url, lang)
     now = time.time()
-    hit = _cache.get(key)
-    if hit and now - hit[0] < CACHE_TTL:
-        return hit[1]
+    with _lock:
+        hit = _cache.get(key)
+        if hit and now - hit[0] < CACHE_TTL:
+            return hit[1]
     headers = {}
     if lang:
         headers["Accept-Language"] = lang
@@ -71,7 +79,20 @@ def fetch(url, lang=None):
                 time.sleep(wait)
             _last[0] = time.time()
             try:
-                r = _session(target).get(url, headers=headers, timeout=TIMEOUT, allow_redirects=True)
+                cur_url = url
+                r = None
+                for _ in range(5):
+                    if not _is_allowed_url(cur_url):
+                        r = None
+                        result = (400, cur_url, "redirect to disallowed host", target)
+                        break
+                    r = _session(target).get(cur_url, headers=headers, timeout=TIMEOUT, allow_redirects=False)
+                    if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+                        cur_url = urljoin(cur_url, r.headers["Location"])
+                        continue
+                    break
+                if r is None:
+                    continue
             except Exception as e:  # network error, try the next fingerprint
                 result = (502, url, "upstream error: %s" % e, target)
                 continue
@@ -79,12 +100,17 @@ def fetch(url, lang=None):
             result = (r.status_code, str(r.url), text, target)
             if not _is_challenge(r.status_code, text):
                 break
-            _sessions.pop(target, None)  # drop cookies of a challenged session
-    if result and result[0] == 200:
-        _cache[key] = (time.time(), result)
-        if len(_cache) > 500:
-            for k in sorted(_cache, key=lambda k: _cache[k][0])[:100]:
-                _cache.pop(k, None)
+            old = _sessions.pop(target, None)  # drop cookies of a challenged session
+            if old is not None:
+                try:
+                    old.close()
+                except Exception:
+                    pass
+        if result and result[0] == 200:
+            _cache[key] = (time.time(), result)
+            if len(_cache) > 500:
+                for k in sorted(_cache, key=lambda k: _cache[k][0])[:100]:
+                    _cache.pop(k, None)
     return result
 
 

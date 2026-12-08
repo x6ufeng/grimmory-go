@@ -14,13 +14,23 @@ func (s *Store) ListLibraries(ctx context.Context) ([]model.Library, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []model.Library
+	var ids []int64
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, err
 		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	var out []model.Library
+	for _, id := range ids {
 		lib, err := s.GetLibrary(ctx, id)
 		if err != nil {
 			return nil, err
@@ -30,7 +40,7 @@ func (s *Store) ListLibraries(ctx context.Context) ([]model.Library, error) {
 	if out == nil {
 		out = []model.Library{}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) GetLibrary(ctx context.Context, id int64) (*model.Library, error) {

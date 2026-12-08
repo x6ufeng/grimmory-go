@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -15,9 +17,15 @@ func (s *Store) EnsureKoreaderUser(ctx context.Context, bookloreUserID int64, us
 	var id int64
 	err := s.DB.QueryRowContext(ctx, `SELECT id FROM koreader_user WHERE booklore_user_id=? OR username=?`, bookloreUserID, username).Scan(&id)
 	if err == nil {
-		if passwordMD5 != "" {
+		if username != "" && passwordMD5 != "" {
+			_, _ = s.DB.ExecContext(ctx, `UPDATE koreader_user SET username=?, password_md5=?, password=?, updated_at=datetime('now'), sync_enabled=1 WHERE id=?`,
+				username, passwordMD5, passwordMD5, id)
+		} else if passwordMD5 != "" {
 			_, _ = s.DB.ExecContext(ctx, `UPDATE koreader_user SET password_md5=?, password=?, updated_at=datetime('now'), sync_enabled=1 WHERE id=?`,
 				passwordMD5, passwordMD5, id)
+		} else if username != "" {
+			_, _ = s.DB.ExecContext(ctx, `UPDATE koreader_user SET username=?, updated_at=datetime('now') WHERE id=?`,
+				username, id)
 		}
 		return id, nil
 	}
@@ -38,26 +46,41 @@ func (s *Store) EnsureKoreaderUser(ctx context.Context, bookloreUserID int64, us
 // AuthenticateKoreader validates x-auth-user / x-auth-key (MD5 of the Grimmory password
 // or the stored koreader_user.password_md5).
 func (s *Store) AuthenticateKoreader(ctx context.Context, username, key string) (*UserRow, int64, error) {
-	u, err := s.GetUserByUsername(ctx, username)
-	if err != nil {
-		return nil, 0, err
+	var u *UserRow
+	var kid sql.NullInt64
+	var stored sql.NullString
+	var syncEnabled bool
+	var blUserID sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `SELECT id, booklore_user_id, password_md5, sync_enabled FROM koreader_user WHERE username=?`, username).
+		Scan(&kid, &blUserID, &stored, &syncEnabled)
+	if err != nil || !kid.Valid || !blUserID.Valid {
+		// Fall back to looking up by Grimmory username.
+		gu, gerr := s.GetUserByUsername(ctx, username)
+		if gerr != nil {
+			return nil, 0, ErrNotFound
+		}
+		u = gu
+		err = s.DB.QueryRowContext(ctx, `SELECT id, password_md5, sync_enabled FROM koreader_user WHERE booklore_user_id=?`, u.ID).
+			Scan(&kid, &stored, &syncEnabled)
+		if err != nil || !kid.Valid {
+			return nil, 0, ErrNotFound
+		}
+	} else {
+		gu, gerr := s.GetUserByID(ctx, blUserID.Int64)
+		if gerr != nil {
+			return nil, 0, ErrNotFound
+		}
+		u = gu
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanSyncKoReader {
+		return nil, 0, ErrNotFound
+	}
+	if !syncEnabled || !stored.Valid {
+		return nil, 0, ErrNotFound
 	}
 	key = strings.ToLower(strings.TrimSpace(key))
-	var stored sql.NullString
-	var kid sql.NullInt64
-	var syncEnabled bool
-	err = s.DB.QueryRowContext(ctx, `SELECT id, password_md5, sync_enabled FROM koreader_user WHERE booklore_user_id=? OR username=?`, u.ID, username).
-		Scan(&kid, &stored, &syncEnabled)
-	if err != nil || !kid.Valid {
-		// No koreader_user row: upstream rejects too (the account must be
-		// provisioned via /koreader-users first). Never auto-provision from
-		// an arbitrary key.
-		return nil, 0, ErrNotFound
-	}
-	if !syncEnabled {
-		return nil, 0, ErrNotFound
-	}
-	if !stored.Valid || !strings.EqualFold(stored.String, key) {
+	storedHex := strings.ToLower(strings.TrimSpace(stored.String))
+	if len(storedHex) == 0 || len(storedHex) != len(key) || subtle.ConstantTimeCompare([]byte(storedHex), []byte(key)) != 1 {
 		return nil, 0, ErrNotFound
 	}
 	return u, kid.Int64, nil
@@ -92,7 +115,55 @@ func (s *Store) PutKoreaderProgress(ctx context.Context, koreaderUserID int64, p
 			percentage=excluded.percentage, device=excluded.device, device_id=excluded.device_id,
 			updated_at=datetime('now')`,
 		koreaderUserID, p.Document, bookID, p.Document, p.Progress, p.Percentage, emptyNil(p.Device), emptyNil(p.DeviceID))
-	return err
+	if err != nil {
+		return err
+	}
+	if p.BookID != nil {
+		var userID int64
+		var syncWithGrimmory int
+		if qerr := s.DB.QueryRowContext(ctx, `SELECT booklore_user_id, COALESCE(sync_progress_with_grimmory, 1) FROM koreader_user WHERE id=?`, koreaderUserID).Scan(&userID, &syncWithGrimmory); qerr == nil && userID > 0 && syncWithGrimmory != 0 {
+			pct := p.Percentage
+			if pct > 0 && pct <= 1.0 {
+				pct *= 100.0
+			}
+			if pct < 0 {
+				pct = 0
+			}
+			if pct > 100 {
+				pct = 100
+			}
+			krJSON, _ := json.Marshal(map[string]any{
+				"progress":   p.Progress,
+				"percentage": pct,
+				"device":     p.Device,
+				"timestamp":  time.Now().Unix(),
+			})
+			var curStatus sql.NullString
+			_ = s.DB.QueryRowContext(ctx, `SELECT read_status FROM user_book_progress WHERE user_id=? AND book_id=?`, userID, *p.BookID).Scan(&curStatus)
+			nextStatus := curStatus.String
+			if pct >= 99.5 {
+				nextStatus = "READ"
+			} else if pct > 0 && nextStatus != "READ" {
+				nextStatus = "READING"
+			} else if nextStatus == "" {
+				nextStatus = "UNREAD"
+			}
+			var dateFin any
+			if nextStatus == "READ" && curStatus.String != "READ" {
+				dateFin = time.Now().UTC().Format(time.RFC3339)
+			}
+			_, _ = s.DB.ExecContext(ctx, `INSERT INTO user_book_progress (user_id, book_id, koreader_progress_json, progress_percent, read_status, last_read_time, date_finished)
+				VALUES (?, ?, ?, ?, ?, datetime('now'), ?)
+				ON CONFLICT(user_id, book_id) DO UPDATE SET
+					koreader_progress_json=excluded.koreader_progress_json,
+					progress_percent=excluded.progress_percent,
+					read_status=CASE WHEN user_book_progress.read_status='READ' THEN 'READ' ELSE excluded.read_status END,
+					last_read_time=datetime('now'),
+					date_finished=COALESCE(user_book_progress.date_finished, excluded.date_finished)`,
+				userID, *p.BookID, string(krJSON), pct, nextStatus, dateFin)
+		}
+	}
+	return nil
 }
 
 func (s *Store) GetKoreaderProgress(ctx context.Context, koreaderUserID int64, bookHash string) (*KoreaderProgress, error) {
@@ -133,10 +204,12 @@ func (s *Store) UpdateFileHash(ctx context.Context, fileID int64, hash string) e
 func (s *Store) KoreaderMe(ctx context.Context, userID int64, username string) (model.KoreaderUserDTO, error) {
 	var dto model.KoreaderUserDTO
 	dto.Username = username
-	var enabled int
+	dto.SyncProgressWithGrimmory = true
+	var enabled, syncGrimmory int
 	var kid int64
-	err := s.DB.QueryRowContext(ctx, `SELECT id, sync_enabled FROM koreader_user WHERE booklore_user_id=? OR username=?`, userID, username).
-		Scan(&kid, &enabled)
+	var storedUser string
+	err := s.DB.QueryRowContext(ctx, `SELECT id, username, sync_enabled, COALESCE(sync_progress_with_grimmory, 1) FROM koreader_user WHERE booklore_user_id=? OR username=?`, userID, username).
+		Scan(&kid, &storedUser, &enabled, &syncGrimmory)
 	if err == sql.ErrNoRows {
 		return dto, nil
 	}
@@ -144,7 +217,11 @@ func (s *Store) KoreaderMe(ctx context.Context, userID int64, username string) (
 		return dto, err
 	}
 	dto.ID = kid
+	if storedUser != "" {
+		dto.Username = storedUser
+	}
 	dto.SyncEnabled = enabled != 0
+	dto.SyncProgressWithGrimmory = syncGrimmory != 0
 	return dto, nil
 }
 

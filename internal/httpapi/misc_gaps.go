@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/x6ufeng/grimmory-go/internal/auth"
+	"github.com/x6ufeng/grimmory-go/internal/model"
 	"github.com/x6ufeng/grimmory-go/internal/store"
 )
 
@@ -40,7 +41,7 @@ func (s *Server) listAuditLogs(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, appPage(items, total, f.Page, f.Size))
+	writeJSON(w, 200, model.NewNestedPage(items, total, f.Page, f.Size))
 }
 
 func (s *Server) auditUsernames(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +169,10 @@ func (s *Server) createOpdsUserV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !u.Permissions.Admin && !u.Permissions.CanAccessOpds {
+		writeErr(w, 403, "Forbidden")
+		return
+	}
 	var body struct {
 		Username  string `json:"username"`
 		Password  string `json:"password"`
@@ -199,6 +204,10 @@ func (s *Server) updateOpdsUserV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !u.Permissions.Admin && !u.Permissions.CanAccessOpds {
+		writeErr(w, 403, "Forbidden")
+		return
+	}
 	id, err := pathInt64(r, "id")
 	if err != nil {
 		writeErr(w, 400, "invalid id")
@@ -222,6 +231,10 @@ func (s *Server) updateOpdsUserV2(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteOpdsUserV2(w http.ResponseWriter, r *http.Request) {
 	u, ok := requireUser(w, r)
 	if !ok {
+		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanAccessOpds {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	id, err := pathInt64(r, "id")
@@ -261,8 +274,12 @@ func (s *Server) listBookReviews(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteBookReview(w http.ResponseWriter, r *http.Request) {
-	_, ok := requireUser(w, r)
+	u, ok := requireUser(w, r)
 	if !ok {
+		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanEditMetadata {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	id, err := pathInt64(r, "id")
@@ -278,8 +295,12 @@ func (s *Server) deleteBookReview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteBookReviewsForBook(w http.ResponseWriter, r *http.Request) {
-	_, ok := requireUser(w, r)
+	u, ok := requireUser(w, r)
 	if !ok {
+		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanEditMetadata {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	bookID, err := pathInt64(r, "bookId")
@@ -419,22 +440,28 @@ func (s *Server) updateBookmark(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var body struct {
-		Title *string `json:"title"`
-		CFI   *string `json:"cfi"`
-		Color *string `json:"color"`
-		Notes *string `json:"notes"`
+		Title      *string `json:"title"`
+		CFI        *string `json:"cfi"`
+		PageNumber *int    `json:"pageNumber"`
+		Page       *int    `json:"page"`
+		Color      *string `json:"color"`
+		Notes      *string `json:"notes"`
+		Priority   *int    `json:"priority"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeErr(w, 400, "Invalid request body")
 		return
 	}
-	if body.Notes != nil || body.Color != nil {
-		if err := s.Store.UpdateBookmark(r.Context(), u.ID, id, body.Notes, body.Color); err != nil {
-			storeErr(w, err)
-			return
-		}
+	pg := body.PageNumber
+	if pg == nil {
+		pg = body.Page
 	}
-	w.WriteHeader(http.StatusNoContent)
+	updated, err := s.Store.UpdateBookmarkFields(r.Context(), u.ID, id, body.Title, body.CFI, body.Color, body.Notes, pg, body.Priority)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, updated)
 }
 
 // --- PDF annotations ---
@@ -739,8 +766,12 @@ func (s *Server) deleteIcon(w http.ResponseWriter, r *http.Request) {
 // --- Metadata tasks ---
 
 func (s *Server) getMetadataTask(w http.ResponseWriter, r *http.Request) {
-	_, ok := requireUser(w, r)
+	u, ok := requireUser(w, r)
 	if !ok {
+		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanEditMetadata && !u.Permissions.CanBulkAutoFetchMetadata && !u.Permissions.CanBulkCustomFetchMetadata {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	taskID := chi.URLParam(r, "taskId")
@@ -749,12 +780,16 @@ func (s *Server) getMetadataTask(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, t)
+	writeJSON(w, 200, map[string]any{"task": t})
 }
 
 func (s *Server) listActiveMetadataTasks(w http.ResponseWriter, r *http.Request) {
-	_, ok := requireUser(w, r)
+	u, ok := requireUser(w, r)
 	if !ok {
+		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanEditMetadata && !u.Permissions.CanBulkAutoFetchMetadata && !u.Permissions.CanBulkCustomFetchMetadata {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	items, err := s.Store.ListActiveMetadataTasks(r.Context())
@@ -766,8 +801,12 @@ func (s *Server) listActiveMetadataTasks(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) deleteMetadataTask(w http.ResponseWriter, r *http.Request) {
-	_, ok := requireUser(w, r)
+	u, ok := requireUser(w, r)
 	if !ok {
+		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanEditMetadata && !u.Permissions.CanBulkAutoFetchMetadata && !u.Permissions.CanBulkCustomFetchMetadata {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	taskID := chi.URLParam(r, "taskId")
@@ -779,8 +818,12 @@ func (s *Server) deleteMetadataTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setMetadataProposalStatus(w http.ResponseWriter, r *http.Request) {
-	_, ok := requireUser(w, r)
+	u, ok := requireUser(w, r)
 	if !ok {
+		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanEditMetadata && !u.Permissions.CanBulkAutoFetchMetadata && !u.Permissions.CanBulkCustomFetchMetadata {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	taskID := chi.URLParam(r, "taskId")
@@ -803,65 +846,86 @@ func (s *Server) setMetadataProposalStatus(w http.ResponseWriter, r *http.Reques
 
 // --- Web notebook (read-only unified view) ---
 
-func (s *Server) notebookEntriesAll(w http.ResponseWriter, r *http.Request, limit int) {
-	u, ok := requireUser(w, r)
-	if !ok {
-		return
-	}
+type webNotebookEntry struct {
+	appNotebookEntry
+	BookTitle       string `json:"bookTitle"`
+	PrimaryBookType string `json:"primaryBookType,omitempty"`
+}
+
+func (s *Server) collectNotebookEntries(r *http.Request, u AuthUser) ([]webNotebookEntry, error) {
+	ctx := r.Context()
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
-	books, _, err := s.Store.ListBooks(r.Context(), u.ID, nil, "", 0, 0, "")
+	filterBookID := queryInt64(r, "bookId")
+	typeSet := map[string]bool{}
+	for _, raw := range r.URL.Query()["types"] {
+		for _, part := range strings.Split(raw, ",") {
+			p := strings.ToUpper(strings.TrimSpace(part))
+			if p != "" {
+				typeSet[p] = true
+			}
+		}
+	}
+
+	books, _, err := s.Store.ListBooks(ctx, u.ID, nil, "", 0, 0, "")
 	if err != nil {
-		storeErr(w, err)
-		return
+		return nil, err
 	}
-	type entry struct {
-		appNotebookEntry
-		BookTitle string `json:"bookTitle"`
+	books = s.filterBooksByLibrary(ctx, u, books)
+	books, err = s.filterBooksForUser(ctx, u.ID, books)
+	if err != nil {
+		return nil, err
 	}
-	var out []entry
+
+	out := []webNotebookEntry{}
 	for _, b := range books {
-		entries, err := s.appNotebookEntries(r.Context(), u.ID, b.ID)
+		if filterBookID != nil && *filterBookID > 0 && b.ID != *filterBookID {
+			continue
+		}
+		entries, err := s.appNotebookEntries(ctx, u.ID, b.ID)
 		if err != nil {
 			continue
 		}
+		primaryType := ""
+		if b.PrimaryFile != nil {
+			primaryType = b.PrimaryFile.BookType
+		}
 		for _, e := range entries {
-			if search != "" && !strings.Contains(strings.ToLower(e.Text+e.Note+e.ChapterTitle+b.Title), search) {
+			if len(typeSet) > 0 && !typeSet[strings.ToUpper(e.Type)] {
 				continue
 			}
-			out = append(out, entry{appNotebookEntry: e, BookTitle: b.Title})
-			if limit > 0 && len(out) >= limit {
-				break
+			if search != "" && !strings.Contains(strings.ToLower(e.Text+" "+e.Note+" "+e.ChapterTitle+" "+b.Title), search) {
+				continue
 			}
-		}
-		if limit > 0 && len(out) >= limit {
-			break
+			out = append(out, webNotebookEntry{
+				appNotebookEntry: e,
+				BookTitle:        b.Title,
+				PrimaryBookType:  primaryType,
+			})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
-	writeJSON(w, 200, out)
+	sortParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sort")))
+	asc := sortParam == "oldest" || sortParam == "asc" || strings.HasSuffix(sortParam, ",asc")
+	sort.Slice(out, func(i, j int) bool {
+		if asc {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].CreatedAt > out[j].CreatedAt
+	})
+	return out, nil
 }
 
 func (s *Server) listNotebook(w http.ResponseWriter, r *http.Request) {
 	page := queryInt(r, "page", 0)
 	size := clampSize(queryInt(r, "size", 50), 50, 200)
-	// fetch enough then paginate in memory
 	u, ok := requireUser(w, r)
 	if !ok {
 		return
 	}
-	books, _, err := s.Store.ListBooks(r.Context(), u.ID, nil, "", 0, 0, "")
+	all, err := s.collectNotebookEntries(r, u)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	var all []appNotebookEntry
-	for _, b := range books {
-		entries, err := s.appNotebookEntries(r.Context(), u.ID, b.ID)
-		if err == nil {
-			all = append(all, entries...)
-		}
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i].CreatedAt > all[j].CreatedAt })
 	total := len(all)
 	start := page * size
 	if start > total {
@@ -871,11 +935,20 @@ func (s *Server) listNotebook(w http.ResponseWriter, r *http.Request) {
 	if end > total {
 		end = total
 	}
-	writeJSON(w, 200, appPage(all[start:end], total, page, size))
+	writeJSON(w, 200, model.NewNestedPage(all[start:end], total, page, size))
 }
 
 func (s *Server) exportNotebook(w http.ResponseWriter, r *http.Request) {
-	s.notebookEntriesAll(w, r, 50000)
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	all, err := s.collectNotebookEntries(r, u)
+	if err != nil {
+		storeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, all)
 }
 
 func (s *Server) notebookBooks(w http.ResponseWriter, r *http.Request) {
@@ -915,6 +988,10 @@ func (s *Server) notebookBooks(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteAuthors(w http.ResponseWriter, r *http.Request) {
 	u, ok := requireUser(w, r)
 	if !ok {
+		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanEditMetadata && !u.Permissions.CanManageLibrary {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	var ids []int64
@@ -1046,92 +1123,6 @@ func (s *Server) getEmailRecipient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, rc)
-}
-
-// --- Tasks gaps ---
-
-func (s *Server) startTask(w http.ResponseWriter, r *http.Request) {
-	u, ok := requireUser(w, r)
-	if !ok {
-		return
-	}
-	var body map[string]any
-	if err := readJSON(r, &body); err != nil {
-		writeErr(w, 400, "Invalid request body")
-		return
-	}
-	taskType, _ := body["taskType"].(string)
-	if taskType == "" {
-		taskType, _ = body["taskId"].(string)
-	}
-	id, err := s.Store.CreateTask(r.Context(), taskType)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	s.Store.LogAudit(r.Context(), &u.ID, u.Username, "TASK_EXECUTED", "task", nil, taskType)
-	writeJSON(w, 202, map[string]any{"id": id, "taskType": taskType, "status": "RUNNING", "message": "Task accepted"})
-}
-
-func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
-	_, ok := requireUser(w, r)
-	if !ok {
-		return
-	}
-	taskID := chi.URLParam(r, "taskId")
-	res, err := s.Store.DB.ExecContext(r.Context(), `UPDATE tasks SET status='CANCELLED', completed_at=datetime('now') WHERE id=?`, taskID)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		writeErr(w, 404, "Task not found")
-		return
-	}
-	writeJSON(w, 200, map[string]any{"id": taskID, "status": "CANCELLED"})
-}
-
-func (s *Server) lastTasks(w http.ResponseWriter, r *http.Request) {
-	_, ok := requireUser(w, r)
-	if !ok {
-		return
-	}
-	rows, err := s.Store.DB.QueryContext(r.Context(), `SELECT id, type, status, COALESCE(message,''), COALESCE(progress,0), created_at, updated_at, COALESCE(completed_at,'') FROM tasks t WHERE created_at = (SELECT MAX(created_at) FROM tasks t2 WHERE t2.type = t.type) ORDER BY type`)
-	if err != nil {
-		storeErr(w, err)
-		return
-	}
-	defer rows.Close()
-	items := []map[string]any{}
-	for rows.Next() {
-		var id, typ, status, msg, created, updated, completed string
-		var progress int
-		if err := rows.Scan(&id, &typ, &status, &msg, &progress, &created, &updated, &completed); err == nil {
-			items = append(items, map[string]any{"id": id, "type": typ, "status": status, "message": msg, "progress": progress, "createdAt": created, "updatedAt": updated, "completedAt": completed})
-		}
-	}
-	writeJSON(w, 200, items)
-}
-
-func (s *Server) updateTaskCron(w http.ResponseWriter, r *http.Request) {
-	u, ok := requireUser(w, r)
-	if !ok {
-		return
-	}
-	taskType := chi.URLParam(r, "taskType")
-	var body struct {
-		CronExpression string `json:"cronExpression"`
-		Enabled        bool   `json:"enabled"`
-	}
-	if err := readJSON(r, &body); err != nil {
-		writeErr(w, 400, "Invalid request body")
-		return
-	}
-	if err := s.Store.UpsertUserSetting(r.Context(), u.ID, "taskCron:"+taskType, map[string]any{"cronExpression": body.CronExpression, "enabled": body.Enabled}); err != nil {
-		storeErr(w, err)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"taskType": taskType, "cronExpression": body.CronExpression, "enabled": body.Enabled})
 }
 
 // --- v2 book-notes get one ---

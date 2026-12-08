@@ -5,13 +5,11 @@ import {GlobalPreferencesComponent} from './global-preferences/global-preference
 import {ActivatedRoute, Router} from '@angular/router';
 import {takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {UserManagementComponent} from './user-management/user-management.component';
-import {AuthenticationSettingsComponent} from '../../core/security/oauth2-management/authentication-settings.component';
 import {ViewPreferencesParentComponent} from './view-preferences-parent/view-preferences-parent.component';
 import {ReaderPreferences} from './reader-preferences/reader-preferences.component';
 import {FileNamingPatternComponent} from './file-naming-pattern/file-naming-pattern.component';
 import {TaskManagementComponent} from './task-management/task-management.component';
 import {AuditLogsComponent} from './audit-logs/audit-logs.component';
-import {OpdsSettings} from './opds-settings/opds-settings';
 import {MetadataSettingsComponent} from './metadata-settings/metadata-settings-component';
 import {DeviceSettingsComponent} from './device-settings/device-settings-component';
 import {LibraryMetadataSettingsComponent} from './library-metadata-settings/library-metadata-settings.component';
@@ -45,13 +43,11 @@ export enum SettingsTab {
     TabPanel,
     GlobalPreferencesComponent,
     UserManagementComponent,
-    AuthenticationSettingsComponent,
     ViewPreferencesParentComponent,
     ReaderPreferences,
     MetadataSettingsComponent,
     DeviceSettingsComponent,
     FileNamingPatternComponent,
-    OpdsSettings,
     LibraryMetadataSettingsComponent,
     TaskManagementComponent,
     AuditLogsComponent,
@@ -146,15 +142,16 @@ export class SettingsComponent implements OnInit {
       case SettingsTab.ApplicationSettings:
         return !!(permissions?.admin || permissions?.canManageGlobalPreferences);
       case SettingsTab.UserManagement:
-      case SettingsTab.AuthenticationSettings:
       case SettingsTab.AuditLogs:
         return !!permissions?.admin;
+      case SettingsTab.AuthenticationSettings:
+        return false;
       case SettingsTab.EmailSettingsV2:
         return !!(permissions?.admin || permissions?.canEmailBook);
       case SettingsTab.Tasks:
         return !!(permissions?.admin || permissions?.canAccessTaskManager);
       case SettingsTab.OpdsV2:
-        return !!(permissions?.admin || permissions?.canAccessOpds);
+        return false;
       case SettingsTab.DeviceSettings:
         return !!(permissions?.admin || permissions?.canSyncKoReader || permissions?.canSyncKobo);
       default:

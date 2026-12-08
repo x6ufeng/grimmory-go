@@ -14,6 +14,7 @@ import (
 
 	"github.com/x6ufeng/grimmory-go/internal/model"
 	"github.com/x6ufeng/grimmory-go/internal/rules"
+	"github.com/x6ufeng/grimmory-go/internal/store"
 )
 
 const (
@@ -260,6 +261,9 @@ func (s *Server) bookFacetPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) runBookBrowse(r *http.Request, u AuthUser, paginate bool) (browseResult, error) {
 	q := parseBrowseQuery(r, u.ID, s)
+	if q.LibraryID != nil && !s.userCanAccessLibrary(r.Context(), u, *q.LibraryID) {
+		return browseResult{}, store.ErrNotFound
+	}
 	books, _, err := s.Store.ListBooks(r.Context(), u.ID, q.LibraryID, q.Query, 0, 0, "")
 	if err != nil {
 		return browseResult{}, err
@@ -271,6 +275,9 @@ func (s *Server) runBookBrowse(r *http.Request, u AuthUser, paginate bool) (brow
 			return browseResult{}, err
 		}
 		books = filterBooksByQuery(all, q.Query)
+	}
+	if !u.Permissions.Admin && q.LibraryID == nil {
+		books = s.filterBooksByLibrary(r.Context(), u, books)
 	}
 	if q.MagicFilter != "" {
 		books = rules.Filter(books, q.MagicFilter)

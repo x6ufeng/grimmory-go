@@ -165,3 +165,60 @@ func TestIgnoresNonBookFiles(t *testing.T) {
 		t.Fatalf("non-book files should be ignored, got %d", n)
 	}
 }
+
+func TestSuppressPathAndDirDeletion(t *testing.T) {
+	root := t.TempDir()
+	libRoot := filepath.Join(root, "lib")
+	subDir := filepath.Join(libRoot, "Author")
+	_ = os.MkdirAll(subDir, 0o755)
+
+	var mu sync.Mutex
+	var events []LibraryEvent
+	w, err := New(Options{
+		Debounce:          50 * time.Millisecond,
+		StabilityInterval: 20 * time.Millisecond,
+		StabilityChecks:   1,
+		OnLibrary: func(ev LibraryEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.RegisterLibrary(9, []string{libRoot}); err != nil {
+		t.Fatal(err)
+	}
+
+	suppressed := filepath.Join(libRoot, "suppressed.epub")
+	w.SuppressPath(suppressed, time.Second)
+	_ = os.WriteFile(suppressed, []byte("epub"), 0o644)
+	time.Sleep(200 * time.Millisecond)
+	mu.Lock()
+	if len(events) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected suppressed path to emit 0 events, got %+v", events)
+	}
+	mu.Unlock()
+
+	if err := os.RemoveAll(subDir); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) == 0 || events[0].Kind != KindRemove || !events[0].IsDir {
+		t.Fatalf("expected dir remove event, got %+v", events)
+	}
+}

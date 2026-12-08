@@ -45,9 +45,20 @@ func (s *Server) ensureKepub(bookID int64, src string, fileHash string) (string,
 }
 
 func (s *Server) downloadKepub(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 	id, err := pathInt64(r, "bookId")
 	if err != nil {
 		writeErr(w, 400, "invalid bookId")
+		return
+	}
+	if _, ok := s.requireBookAccess(w, r, u, id); !ok {
+		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanDownload {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	f, err := s.Store.GetPrimaryFile(r.Context(), id)
@@ -69,9 +80,16 @@ func (s *Server) downloadKepub(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) convertKepub(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 	id, err := pathInt64(r, "bookId")
 	if err != nil {
 		writeErr(w, 400, "invalid bookId")
+		return
+	}
+	if _, ok := s.requireBookAccess(w, r, u, id); !ok {
 		return
 	}
 	f, err := s.Store.GetPrimaryFile(r.Context(), id)
@@ -147,7 +165,14 @@ func withinLimit(sizeKb *int64, limitMb int64) bool {
 }
 
 func (s *Server) epubNav(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 	id, _ := pathInt64(r, "bookId")
+	if _, ok := s.requireBookAccess(w, r, u, id); !ok {
+		return
+	}
 	f, err := s.Store.GetPrimaryFile(r.Context(), id)
 	if err != nil {
 		storeErr(w, err)
@@ -162,7 +187,14 @@ func (s *Server) epubNav(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) epubPart(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 	id, _ := pathInt64(r, "bookId")
+	if _, ok := s.requireBookAccess(w, r, u, id); !ok {
+		return
+	}
 	inner := r.URL.Query().Get("path")
 	if inner == "" {
 		inner = pathParam(r, "path")
@@ -185,6 +217,7 @@ func (s *Server) epubPart(w http.ResponseWriter, r *http.Request) {
 	if ctype != "" {
 		w.Header().Set("Content-Type", ctype)
 	}
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'none'; object-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
 	if strings.Contains(ctype, "html") || strings.Contains(ctype, "xml") || strings.Contains(ctype, "css") {
 		body, err := io.ReadAll(rc)
@@ -206,8 +239,15 @@ func (s *Server) epubPart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cbxCount(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
 	id, _ := pathInt64(r, "bookId")
-	f, err := s.Store.GetPrimaryFile(r.Context(), id)
+	if _, ok := s.requireBookAccess(w, r, u, id); !ok {
+		return
+	}
+	f, err := s.resolveBookFile(r.Context(), id, r.URL.Query().Get("bookType"), 0)
 	if err != nil {
 		storeErr(w, err)
 		return
@@ -217,7 +257,11 @@ func (s *Server) cbxCount(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"pages": n})
+	out := make([]int, 0, n)
+	for i := 1; i <= n; i++ {
+		out = append(out, i)
+	}
+	writeJSON(w, 200, out)
 }
 
 var _ = model.Book{}

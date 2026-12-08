@@ -37,6 +37,10 @@ func (l Layout) CoverPath(bookID int64) string {
 	return filepath.Join(l.ImagesDir(bookID), "cover.jpg")
 }
 
+func (l Layout) BackupCoverPath(bookID int64) string {
+	return filepath.Join(l.ImagesDir(bookID), "backup.jpg")
+}
+
 func (l Layout) ThumbnailPath(bookID int64) string {
 	return filepath.Join(l.ImagesDir(bookID), "thumbnail.jpg")
 }
@@ -66,31 +70,40 @@ func (l Layout) Ensure() error {
 	return nil
 }
 
-// SaveCover writes a JPEG cover and a 250px thumbnail. Returns a short hash.
+// SaveCover writes a JPEG cover (max 1000x1500) and a thumbnail (max 250x350). Returns a short hash.
 func (l Layout) SaveCover(bookID int64, r io.Reader) (hash string, err error) {
-	data, err := io.ReadAll(r)
+	data, err := io.ReadAll(io.LimitReader(r, 20<<20))
 	if err != nil {
 		return "", err
 	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return "", fmt.Errorf("invalid image: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 64_000_000 {
+		return "", fmt.Errorf("image dimensions out of bounds: %dx%d", cfg.Width, cfg.Height)
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		// If we cannot decode, still persist the raw bytes as cover.jpg.
-		if err := os.MkdirAll(l.ImagesDir(bookID), 0o755); err != nil {
-			return "", err
-		}
-		if err := os.WriteFile(l.CoverPath(bookID), data, 0o644); err != nil {
-			return "", err
-		}
-		sum := sha1.Sum(data)
-		return hex.EncodeToString(sum[:10]), nil
+		return "", fmt.Errorf("invalid image: %w", err)
 	}
 	if err := os.MkdirAll(l.ImagesDir(bookID), 0o755); err != nil {
 		return "", err
 	}
-	if err := writeJPEG(l.CoverPath(bookID), img, 90); err != nil {
+	coverPath := l.CoverPath(bookID)
+	backupPath := l.BackupCoverPath(bookID)
+	if _, statErr := os.Stat(coverPath); statErr == nil {
+		if _, bErr := os.Stat(backupPath); os.IsNotExist(bErr) {
+			if existing, rErr := os.ReadFile(coverPath); rErr == nil && len(existing) > 0 {
+				_ = os.WriteFile(backupPath, existing, 0o644)
+			}
+		}
+	}
+	coverImg := resizeFit(img, 1000, 1500)
+	if err := writeJPEG(coverPath, coverImg, 90); err != nil {
 		return "", err
 	}
-	thumb := resizeFit(img, 250, 250)
+	thumb := resizeFit(img, 250, 350)
 	if err := writeJPEG(l.ThumbnailPath(bookID), thumb, 80); err != nil {
 		return "", err
 	}
@@ -139,7 +152,7 @@ func resizeFit(src image.Image, maxW, maxH int) image.Image {
 
 func IsBookExtension(ext string) bool {
 	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
-	case "epub", "mobi", "azw", "azw3", "fb2", "pdf", "cbz", "cbr", "cb7", "m4b", "m4a", "mp3", "opus":
+	case "epub", "mobi", "azw", "azw3", "fb2", "fbz", "pdf", "cbz", "cbr", "cb7", "m4b", "m4a", "mp3", "opus":
 		return true
 	default:
 		return false
@@ -158,7 +171,7 @@ func BookTypeFromExt(ext string) string {
 		return "MOBI"
 	case "azw", "azw3":
 		return "AZW3"
-	case "fb2":
+	case "fb2", "fbz":
 		return "FB2"
 	case "m4b", "m4a", "mp3", "opus":
 		return "AUDIOBOOK"
@@ -168,5 +181,5 @@ func BookTypeFromExt(ext string) string {
 }
 
 func SupportedExtensions() []string {
-	return []string{".epub", ".mobi", ".azw", ".azw3", ".fb2", ".pdf", ".cbz", ".cbr", ".cb7", ".m4b", ".m4a", ".mp3", ".opus"}
+	return []string{".epub", ".mobi", ".azw", ".azw3", ".fb2", ".fbz", ".pdf", ".cbz", ".cbr", ".cb7", ".m4b", ".m4a", ".mp3", ".opus"}
 }

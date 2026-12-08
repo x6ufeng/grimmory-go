@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"log/slog"
 	"net/http"
 	"os"
@@ -43,6 +44,12 @@ func (s *Server) importSidecar(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
+	if coverBytes, err := sidecar.ReadCover(f.FilePath, doc); err == nil && len(coverBytes) > 0 {
+		if h, err := s.Layout.SaveCover(id, bytes.NewReader(coverBytes)); err == nil {
+			_ = s.Store.SetCoverHash(r.Context(), id, h)
+			s.broadcastCoverUpdate(id, h)
+		}
+	}
 	s.persistMetadataToDisk(r.Context(), id, md)
 	_ = s.moveBookToLibraryPattern(r.Context(), id, md)
 	if b, err := s.Store.GetBook(r.Context(), id, u.ID); err == nil {
@@ -70,6 +77,7 @@ func (s *Server) bulkExportSidecars(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, err)
 		return
 	}
+	ps := s.persistenceSettings(r.Context())
 	exported := 0
 	for _, b := range books {
 		f, err := s.Store.GetPrimaryFile(r.Context(), b.ID)
@@ -81,7 +89,11 @@ func (s *Server) bulkExportSidecars(w http.ResponseWriter, r *http.Request) {
 			md = *b.Metadata
 			md.BookID = b.ID
 		}
-		if _, err := sidecar.Write(f.FilePath, md, ""); err != nil {
+		var coverBytes []byte
+		if ps.SidecarSettings.IncludeCoverFile {
+			coverBytes = s.loadCoverJPEG(b.ID)
+		}
+		if _, err := sidecar.WriteWithCover(f.FilePath, md, coverBytes, ps.SidecarSettings.IncludeCoverFile); err != nil {
 			slog.Warn("bulk sidecar export failed", "bookId", b.ID, "err", err)
 			continue
 		}
@@ -130,6 +142,12 @@ func (s *Server) bulkImportSidecars(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.ReplaceMetadata(r.Context(), b.ID, md, true); err != nil {
 			slog.Warn("bulk sidecar import failed", "bookId", b.ID, "err", err)
 			continue
+		}
+		if coverBytes, err := sidecar.ReadCover(f.FilePath, doc); err == nil && len(coverBytes) > 0 {
+			if h, err := s.Layout.SaveCover(b.ID, bytes.NewReader(coverBytes)); err == nil {
+				_ = s.Store.SetCoverHash(r.Context(), b.ID, h)
+				s.broadcastCoverUpdate(b.ID, h)
+			}
 		}
 		s.persistMetadataToDisk(r.Context(), b.ID, md)
 		_ = s.moveBookToLibraryPattern(r.Context(), b.ID, md)

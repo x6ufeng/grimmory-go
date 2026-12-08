@@ -114,6 +114,44 @@ func FromModel(m model.BookMetadata, coverFileName string) Document {
 	return doc
 }
 
+// WriteWithCover writes the sidecar JSON and, when includeCover is true and
+// coverBytes is non-empty, writes the sibling .cover.jpg atomically.
+func WriteWithCover(bookPath string, m model.BookMetadata, coverBytes []byte, includeCover bool) (string, error) {
+	coverName := ""
+	if includeCover && len(coverBytes) > 0 {
+		cp := CoverPathFor(bookPath)
+		tmp := cp + ".tmp"
+		if err := os.WriteFile(tmp, coverBytes, 0o644); err != nil {
+			return "", err
+		}
+		if err := os.Rename(tmp, cp); err != nil {
+			_ = os.Remove(tmp)
+			return "", err
+		}
+		coverName = filepath.Base(cp)
+	}
+	return Write(bookPath, m, coverName)
+}
+
+// ReadCover loads the sibling cover image referenced by doc (or CoverPathFor).
+func ReadCover(bookPath string, doc *Document) ([]byte, error) {
+	dir := filepath.Dir(bookPath)
+	candidates := []string{CoverPathFor(bookPath)}
+	if doc != nil && doc.Cover != nil && strings.TrimSpace(doc.Cover.Path) != "" {
+		name := filepath.Base(strings.ReplaceAll(doc.Cover.Path, "\\", "/"))
+		if name != "" && name != "." && name != ".." {
+			candidates = append([]string{filepath.Join(dir, name)}, candidates...)
+		}
+	}
+	for _, p := range candidates {
+		b, err := os.ReadFile(p)
+		if err == nil && len(b) > 0 {
+			return b, nil
+		}
+	}
+	return nil, os.ErrNotExist
+}
+
 // Write writes the sidecar JSON atomically next to bookPath.
 func Write(bookPath string, m model.BookMetadata, includeCoverName string) (string, error) {
 	path := PathFor(bookPath)

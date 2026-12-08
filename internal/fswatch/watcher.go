@@ -39,9 +39,11 @@ type BookdropEvent struct {
 }
 
 type Options struct {
-	Debounce   time.Duration
-	OnLibrary  func(LibraryEvent)
-	OnBookdrop func(BookdropEvent)
+	Debounce          time.Duration
+	StabilityInterval time.Duration
+	StabilityChecks   int
+	OnLibrary         func(LibraryEvent)
+	OnBookdrop        func(BookdropEvent)
 }
 
 // Watcher watches registered library roots and an optional bookdrop directory.
@@ -55,6 +57,7 @@ type Watcher struct {
 	bookdropRoot   string
 	bookdropPaused bool
 	pending        map[string]*time.Timer
+	suppressed     map[string]time.Time
 	stopped        bool
 	wg             sync.WaitGroup
 }
@@ -62,6 +65,12 @@ type Watcher struct {
 func New(opts Options) (*Watcher, error) {
 	if opts.Debounce <= 0 {
 		opts.Debounce = 500 * time.Millisecond
+	}
+	if opts.StabilityInterval <= 0 {
+		opts.StabilityInterval = 150 * time.Millisecond
+	}
+	if opts.StabilityChecks <= 0 {
+		opts.StabilityChecks = 2
 	}
 	fs, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -73,10 +82,38 @@ func New(opts Options) (*Watcher, error) {
 		dirLibrary:   map[string]int64{},
 		libraryRoots: map[int64][]string{},
 		pending:      map[string]*time.Timer{},
+		suppressed:   map[string]time.Time{},
 	}
 	w.wg.Add(1)
 	go w.loop()
 	return w, nil
+}
+
+// SuppressPath ignores filesystem events for path until duration elapses.
+func (w *Watcher) SuppressPath(path string, duration time.Duration) {
+	if strings.TrimSpace(path) == "" || duration <= 0 {
+		return
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	abs = filepath.Clean(abs)
+	w.mu.Lock()
+	w.suppressed[abs] = time.Now().Add(duration)
+	w.mu.Unlock()
+}
+
+func (w *Watcher) isSuppressedLocked(abs string) bool {
+	now := time.Now()
+	exp, ok := w.suppressed[abs]
+	if ok {
+		if now.Before(exp) {
+			return true
+		}
+		delete(w.suppressed, abs)
+	}
+	return false
 }
 
 func (w *Watcher) Close() error {
@@ -253,19 +290,24 @@ func (w *Watcher) handleRaw(ev fsnotify.Event) {
 	if err != nil {
 		abs = path
 	}
+	abs = filepath.Clean(abs)
 	parent := filepath.Dir(abs)
 
 	w.mu.Lock()
+	if w.stopped || w.isSuppressedLocked(abs) {
+		w.mu.Unlock()
+		return
+	}
 	libID, watched := w.dirLibrary[parent]
-	if !watched {
-		// Event for a watched directory itself (e.g. chmod on root).
-		libID, watched = w.dirLibrary[abs]
+	dirLibID, wasWatchedDir := w.dirLibrary[abs]
+	if !watched && wasWatchedDir {
+		libID = dirLibID
+		watched = true
 	}
 	bookdropRoot := w.bookdropRoot
 	paused := w.bookdropPaused
-	stopped := w.stopped
 	w.mu.Unlock()
-	if stopped || !watched {
+	if !watched {
 		return
 	}
 
@@ -274,12 +316,17 @@ func (w *Watcher) handleRaw(ev fsnotify.Event) {
 		return
 	}
 
+	if (ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename)) && wasWatchedDir {
+		_ = w.unwatchTree(abs)
+		w.schedule(abs, dirLibID, isBookdrop, KindRemove, true)
+		return
+	}
+
 	info, statErr := os.Stat(abs)
 	isDir := false
 	if statErr == nil {
 		isDir = info.IsDir()
 	} else if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
-		// Best-effort: treat extensionless leaf as possible dir only if no ext.
 		isDir = filepath.Ext(abs) == ""
 	}
 
@@ -337,12 +384,24 @@ func (w *Watcher) schedule(path string, libID int64, isBookdrop bool, kind Kind,
 		delay = 2 * time.Second
 	}
 	w.pending[key] = time.AfterFunc(delay, func() {
+		if !isDir && (kind == KindCreate || kind == KindWrite) {
+			if !w.waitStable(path) {
+				w.mu.Lock()
+				delete(w.pending, key)
+				w.mu.Unlock()
+				return
+			}
+		}
 		w.mu.Lock()
 		delete(w.pending, key)
 		onLib := w.opts.OnLibrary
 		onDrop := w.opts.OnBookdrop
 		paused := w.bookdropPaused
+		stopped := w.stopped
 		w.mu.Unlock()
+		if stopped {
+			return
+		}
 		if isBookdrop {
 			if paused || onDrop == nil {
 				return
@@ -355,4 +414,37 @@ func (w *Watcher) schedule(path string, libID int64, isBookdrop bool, kind Kind,
 		}
 		onLib(LibraryEvent{LibraryID: libID, Path: path, Kind: kind, IsDir: isDir})
 	})
+}
+
+func (w *Watcher) waitStable(path string) bool {
+	var prevSize int64 = -1
+	var prevMod time.Time
+	consecutive := 0
+	for attempt := 0; attempt < 10; attempt++ {
+		w.mu.Lock()
+		stopped := w.stopped
+		interval := w.opts.StabilityInterval
+		needed := w.opts.StabilityChecks
+		w.mu.Unlock()
+		if stopped {
+			return false
+		}
+		fi, err := os.Stat(path)
+		if err != nil {
+			return false
+		}
+		if fi.Size() > 0 && fi.Size() == prevSize && fi.ModTime().Equal(prevMod) {
+			consecutive++
+			if consecutive >= needed {
+				return true
+			}
+		} else {
+			consecutive = 0
+			prevSize = fi.Size()
+			prevMod = fi.ModTime()
+		}
+		time.Sleep(interval)
+	}
+	fi, err := os.Stat(path)
+	return err == nil && fi.Size() > 0
 }

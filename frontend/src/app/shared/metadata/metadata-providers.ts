@@ -83,3 +83,15 @@ export interface MetadataProviderDescriptor {
 }
 
 export const METADATA_PROVIDER_LIST: readonly MetadataProviderDescriptor[] = providers;
+
+export const ACTIVE_METADATA_PROVIDER_IDS: ReadonlySet<MetadataProviderId> = new Set([
+  'OpenLibrary',
+  'GoodReads',
+  'Google',
+  'Douban',
+  'Kobo',
+]);
+
+export const ACTIVE_METADATA_PROVIDER_LIST: readonly MetadataProviderDescriptor[] = providers.filter(
+  provider => ACTIVE_METADATA_PROVIDER_IDS.has(provider.id),
+);

@@ -60,7 +60,7 @@ func (s *Server) prospectiveMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	providers := body.Providers
 	if len(providers) == 0 {
-		providers = []string{"Google", "OpenLibrary"}
+		providers = s.enabledMetadataProviders(r.Context())
 	}
 
 	flusher, canFlush := w.(http.Flusher)
@@ -149,30 +149,38 @@ func (s *Server) prospectiveCovers(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 
-	items, err := s.searchMetadata(r.Context(), body.Title, body.Author, "", "Google")
-	if err != nil {
-		return
+	providers := s.enabledMetadataProviders(r.Context())
+	if len(providers) > 3 {
+		providers = providers[:3]
 	}
 	enc := json.NewEncoder(w)
+	seen := map[string]bool{}
 	idx := 0
-	for _, it := range items {
-		url := strings.TrimSpace(it.ThumbnailURL)
-		if url == "" {
+	for _, provider := range providers {
+		items, err := s.searchMetadata(r.Context(), body.Title, body.Author, "", provider)
+		if err != nil {
 			continue
 		}
-		payload := map[string]any{"url": url, "width": 0, "height": 0, "index": idx}
-		idx++
-		if _, err := fmt.Fprint(w, "data:"); err != nil {
-			return
-		}
-		if err := enc.Encode(payload); err != nil {
-			return
-		}
-		if _, err := fmt.Fprint(w, "\n"); err != nil {
-			return
-		}
-		if canFlush {
-			flusher.Flush()
+		for _, it := range items {
+			u := strings.TrimSpace(it.ThumbnailURL)
+			if u == "" || seen[u] {
+				continue
+			}
+			seen[u] = true
+			payload := map[string]any{"url": u, "width": 0, "height": 0, "index": idx}
+			idx++
+			if _, err := fmt.Fprint(w, "data:"); err != nil {
+				return
+			}
+			if err := enc.Encode(payload); err != nil {
+				return
+			}
+			if _, err := fmt.Fprint(w, "\n"); err != nil {
+				return
+			}
+			if canFlush {
+				flusher.Flush()
+			}
 		}
 	}
 }
@@ -189,7 +197,7 @@ func (s *Server) isbnLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isbn := strings.TrimSpace(body.ISBN)
-	for _, provider := range []string{"Google", "OpenLibrary", "GoodReads", "Kobo"} {
+	for _, provider := range []string{"Google", "OpenLibrary", "GoodReads", "Douban", "Kobo"} {
 		items, err := s.searchMetadata(r.Context(), "", "", isbn, provider)
 		if err != nil || len(items) == 0 {
 			continue
@@ -248,9 +256,10 @@ func frontendProviderID(requested, fromInfo string) string {
 			return "Google"
 		case "kobo", "kobo_store", "kobostore":
 			return "Kobo"
+		case "douban":
+			return "Douban"
 		default:
-			// Preserve exact frontend enum casing when already correct.
-			for _, id := range []string{"OpenLibrary", "Amazon", "GoodReads", "Google", "Hardcover", "Comicvine", "Douban", "Lubimyczytac", "Ranobedb", "Audible", "AppleBooks", "Kobo"} {
+			for _, id := range []string{"OpenLibrary", "GoodReads", "Google", "Douban", "Kobo"} {
 				if strings.EqualFold(id, req) {
 					return id
 				}
@@ -264,6 +273,8 @@ func frontendProviderID(requested, fromInfo string) string {
 		return "GoodReads"
 	case "google":
 		return "Google"
+	case "douban":
+		return "Douban"
 	case "kobo":
 		return "Kobo"
 	default:

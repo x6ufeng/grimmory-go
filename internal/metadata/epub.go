@@ -29,22 +29,39 @@ type Info struct {
 	GoogleID      string
 	OpenLibraryID string
 	Cover         []byte
-	Provider      string
-	ExternalURL   string
-	ThumbnailURL  string
-	GoodreadsID   string
-	Rating        *float64
-	ReviewCount   *int
+	Provider          string
+	ExternalURL       string
+	ThumbnailURL      string
+	GoodreadsID       string
+	Asin              string
+	DoubanID          string
+	SeriesTotal       *int
+	AgeRating         *int
+	ContentRating     string
+	Rating            *float64
+	ReviewCount       *int
+	DoubanRating      *float64
+	DoubanReviewCount *int
 }
 
 // ParseFile extracts whatever metadata we can from a local book file.
 func ParseFile(filePath string) (Info, error) {
+	lower := strings.ToLower(filePath)
+	if strings.HasSuffix(lower, ".fb2.zip") {
+		return parseFB2(filePath)
+	}
 	ext := strings.ToLower(path.Ext(filePath))
 	switch ext {
 	case ".epub":
 		return parseEPUB(filePath)
-	case ".cbz":
-		return parseCBZ(filePath)
+	case ".pdf":
+		return parsePDF(filePath)
+	case ".mobi", ".azw", ".azw3":
+		return parseMOBI(filePath)
+	case ".cbz", ".cbr", ".cb7":
+		return parseCBX(filePath)
+	case ".fb2", ".fbz":
+		return parseFB2(filePath)
 	default:
 		return Info{Title: titleFromPath(filePath)}, nil
 	}
@@ -93,18 +110,26 @@ func parseEPUB(filePath string) (Info, error) {
 	}
 
 	type meta struct {
-		Name    string `xml:"name,attr"`
-		Content string `xml:"content,attr"`
+		ID       string `xml:"id,attr"`
+		Name     string `xml:"name,attr"`
+		Content  string `xml:"content,attr"`
+		Property string `xml:"property,attr"`
+		Refines  string `xml:"refines,attr"`
+		Value    string `xml:",chardata"`
+	}
+	type dcTitle struct {
+		ID    string `xml:"id,attr"`
+		Value string `xml:",chardata"`
 	}
 	type pkg struct {
 		Metadata struct {
-			Titles       []string `xml:"http://purl.org/dc/elements/1.1/ title"`
-			Creators     []string `xml:"http://purl.org/dc/elements/1.1/ creator"`
-			Publishers   []string `xml:"http://purl.org/dc/elements/1.1/ publisher"`
-			Languages    []string `xml:"http://purl.org/dc/elements/1.1/ language"`
-			Descriptions []string `xml:"http://purl.org/dc/elements/1.1/ description"`
-			Dates        []string `xml:"http://purl.org/dc/elements/1.1/ date"`
-			Subjects     []string `xml:"http://purl.org/dc/elements/1.1/ subject"`
+			Titles       []dcTitle `xml:"http://purl.org/dc/elements/1.1/ title"`
+			Creators     []string  `xml:"http://purl.org/dc/elements/1.1/ creator"`
+			Publishers   []string  `xml:"http://purl.org/dc/elements/1.1/ publisher"`
+			Languages    []string  `xml:"http://purl.org/dc/elements/1.1/ language"`
+			Descriptions []string  `xml:"http://purl.org/dc/elements/1.1/ description"`
+			Dates        []string  `xml:"http://purl.org/dc/elements/1.1/ date"`
+			Subjects     []string  `xml:"http://purl.org/dc/elements/1.1/ subject"`
 			Identifiers  []struct {
 				Scheme string `xml:"scheme,attr"`
 				Value  string `xml:",chardata"`
@@ -136,8 +161,29 @@ func parseEPUB(filePath string) (Info, error) {
 		}
 	}
 	md := p.Metadata
-	if len(md.Titles) > 0 {
-		info.Title = strings.TrimSpace(md.Titles[0])
+	// Resolve EPUB3 title-type refines (e.g. subtitle) and primary title.
+	titleTypes := map[string]string{}
+	for _, m := range md.Metas {
+		if m.Property == "title-type" && strings.HasPrefix(m.Refines, "#") {
+			titleTypes[strings.TrimPrefix(m.Refines, "#")] = strings.ToLower(strings.TrimSpace(m.Value))
+		}
+	}
+	mainTitleSet := false
+	for _, t := range md.Titles {
+		val := strings.TrimSpace(t.Value)
+		if val == "" {
+			continue
+		}
+		if t.ID != "" && titleTypes[t.ID] == "subtitle" {
+			if info.Subtitle == "" {
+				info.Subtitle = val
+			}
+			continue
+		}
+		if !mainTitleSet {
+			info.Title = val
+			mainTitleSet = true
+		}
 	}
 	for _, c := range md.Creators {
 		if n := strings.TrimSpace(c); n != "" {
@@ -156,8 +202,10 @@ func parseEPUB(filePath string) (Info, error) {
 	if len(md.Dates) > 0 {
 		info.PublishedDate = trimDate(md.Dates[0])
 	}
+	seenSubj := map[string]bool{}
 	for _, s := range md.Subjects {
-		if n := strings.TrimSpace(s); n != "" {
+		if n := strings.TrimSpace(s); n != "" && !seenSubj[strings.ToLower(n)] {
+			seenSubj[strings.ToLower(n)] = true
 			info.Subjects = append(info.Subjects, n)
 		}
 	}
@@ -170,12 +218,41 @@ func parseEPUB(filePath string) (Info, error) {
 		}
 	}
 	coverID := ""
+	collectionID := ""
 	for _, m := range md.Metas {
 		if strings.EqualFold(m.Name, "cover") {
 			coverID = m.Content
 		}
-		if strings.EqualFold(m.Name, "calibre:series") {
-			info.SeriesName = m.Content
+		if strings.EqualFold(m.Name, "calibre:series") && strings.TrimSpace(m.Content) != "" {
+			info.SeriesName = strings.TrimSpace(m.Content)
+		}
+		if strings.EqualFold(m.Name, "calibre:series_index") && strings.TrimSpace(m.Content) != "" {
+			if v, err := strconv.ParseFloat(strings.TrimSpace(m.Content), 64); err == nil {
+				info.SeriesNumber = &v
+			}
+		}
+		if m.Property == "belongs-to-collection" && strings.TrimSpace(m.Value) != "" && info.SeriesName == "" {
+			info.SeriesName = strings.TrimSpace(m.Value)
+			collectionID = m.ID
+		}
+	}
+	if collectionID != "" && info.SeriesNumber == nil {
+		for _, m := range md.Metas {
+			if m.Property == "group-position" && strings.TrimPrefix(m.Refines, "#") == collectionID {
+				if v, err := strconv.ParseFloat(strings.TrimSpace(m.Value), 64); err == nil {
+					info.SeriesNumber = &v
+				}
+			}
+		}
+	}
+	if info.SeriesNumber == nil {
+		for _, m := range md.Metas {
+			if m.Property == "group-position" && strings.TrimSpace(m.Value) != "" {
+				if v, err := strconv.ParseFloat(strings.TrimSpace(m.Value), 64); err == nil {
+					info.SeriesNumber = &v
+					break
+				}
+			}
 		}
 	}
 	// Candidate cover hrefs in priority order: cover-image property,
@@ -258,142 +335,7 @@ func findZipEntry(zr *zip.ReadCloser, opfPath, href string) *zip.File {
 	return nil
 }
 
-// comicInfo mirrors the ComicInfo.xml schema used by CBZ comics.
-type comicInfo struct {
-	XMLName             xml.Name `xml:"ComicInfo"`
-	Title               string   `xml:"Title"`
-	Series              string   `xml:"Series"`
-	Number              string   `xml:"Number"`
-	Count               string   `xml:"Count"`
-	Summary             string   `xml:"Summary"`
-	Writer              string   `xml:"Writer"`
-	Publisher           string   `xml:"Publisher"`
-	Genre               string   `xml:"Genre"`
-	Tags                string   `xml:"Tags"`
-	Year                string   `xml:"Year"`
-	Month               string   `xml:"Month"`
-	Day                 string   `xml:"Day"`
-	PageCount           string   `xml:"PageCount"`
-	LanguageISO         string   `xml:"LanguageISO"`
-	AgeRating           string   `xml:"AgeRating"`
-	CommunityRating     string   `xml:"CommunityRating"`
-	AlternateSeries     string   `xml:"AlternateSeries"`
-	StoryArc            string   `xml:"StoryArc"`
-	SeriesGroup         string   `xml:"SeriesGroup"`
-}
-
-func parseCBZ(filePath string) (Info, error) {
-	info := Info{Title: titleFromPath(filePath), Provider: "file"}
-	zr, err := zip.OpenReader(filePath)
-	if err != nil {
-		return info, err
-	}
-	defer zr.Close()
-	var first string
-	var comic *comicInfo
-	for _, f := range zr.File {
-		n := strings.ToLower(f.Name)
-		if n == "comicinfo.xml" && comic == nil {
-			var ci comicInfo
-			if xmlDecodeZip(f, &ci) == nil {
-				comic = &ci
-			}
-			continue
-		}
-		if strings.HasSuffix(n, ".jpg") || strings.HasSuffix(n, ".jpeg") || strings.HasSuffix(n, ".png") || strings.HasSuffix(n, ".webp") {
-			if first == "" || n < first {
-				first = f.Name
-			}
-		}
-	}
-	if first != "" {
-		for _, f := range zr.File {
-			if f.Name == first {
-				rc, err := f.Open()
-				if err == nil {
-					info.Cover, _ = io.ReadAll(rc)
-					rc.Close()
-				}
-				break
-			}
-		}
-	}
-	if comic != nil {
-		applyComicInfo(&info, comic)
-	}
-	return info, nil
-}
-
-func applyComicInfo(info *Info, ci *comicInfo) {
-	if ci.Title != "" {
-		info.Title = ci.Title
-	}
-	if ci.Series != "" {
-		info.SeriesName = ci.Series
-	}
-	if ci.Number != "" {
-		if v, err := strconv.ParseFloat(strings.TrimSpace(ci.Number), 64); err == nil {
-			info.SeriesNumber = &v
-		}
-	}
-	if ci.Summary != "" {
-		info.Description = ci.Summary
-	}
-	if ci.Writer != "" {
-		info.Authors = splitComicList(ci.Writer)
-	}
-	if ci.Publisher != "" {
-		info.Publisher = ci.Publisher
-	}
-	var subjects []string
-	for _, s := range []string{ci.Genre, ci.Tags, ci.SeriesGroup, ci.StoryArc, ci.AlternateSeries} {
-		subjects = append(subjects, splitComicList(s)...)
-	}
-	if len(subjects) > 0 {
-		info.Subjects = subjects
-	}
-	if ci.Year != "" {
-		info.PublishedDate = ci.Year
-		if ci.Month != "" {
-			m := strings.TrimSpace(ci.Month)
-			if len(m) == 1 {
-				m = "0" + m
-			}
-			info.PublishedDate += "-" + m
-			if ci.Day != "" {
-				d := strings.TrimSpace(ci.Day)
-				if len(d) == 1 {
-					d = "0" + d
-				}
-				info.PublishedDate += "-" + d
-			}
-		}
-	}
-	if ci.PageCount != "" {
-		if v, err := strconv.Atoi(strings.TrimSpace(ci.PageCount)); err == nil && v > 0 {
-			info.PageCount = &v
-		}
-	}
-	if ci.LanguageISO != "" {
-		info.Language = ci.LanguageISO
-	}
-	if ci.CommunityRating != "" {
-		if v, err := strconv.ParseFloat(strings.TrimSpace(ci.CommunityRating), 64); err == nil {
-			info.Rating = &v
-		}
-	}
-}
-
-func splitComicList(s string) []string {
-	var out []string
-	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' }) {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
-}
+// xmlDecodeZip decodes an XML zip entry into v.
 
 func xmlDecodeZip(f *zip.File, v any) error {
 	rc, err := f.Open()

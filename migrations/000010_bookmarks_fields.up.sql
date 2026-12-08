@@ -1,0 +1,2 @@
+ALTER TABLE book_marks ADD COLUMN priority INTEGER DEFAULT 3;
+ALTER TABLE book_marks ADD COLUMN updated_at TEXT;

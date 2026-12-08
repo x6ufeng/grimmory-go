@@ -4,6 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -160,6 +163,10 @@ func (s *Server) attachFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid targetBookId")
 		return
 	}
+	targetBook, ok := s.requireBookAccess(w, r, u, targetID)
+	if !ok {
+		return
+	}
 	var body struct {
 		SourceBookIDs []int64 `json:"sourceBookIds"`
 		MoveFiles     bool    `json:"moveFiles"`
@@ -169,10 +176,21 @@ func (s *Server) attachFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	targetDir := ""
+	if targetBook.PrimaryFile != nil && targetBook.PrimaryFile.FilePath != "" {
+		targetDir = filepath.Dir(targetBook.PrimaryFile.FilePath)
+	} else if targetBook.LibraryPath != nil && targetBook.LibraryPath.Path != "" {
+		targetDir = targetBook.LibraryPath.Path
+	} else if lib, lerr := s.Store.GetLibrary(ctx, targetBook.LibraryID); lerr == nil && len(lib.Paths) > 0 {
+		targetDir = lib.Paths[0].Path
+	}
 	moved := []int64{}
 	for _, srcID := range body.SourceBookIDs {
 		if srcID == targetID {
 			continue
+		}
+		if _, ok := s.requireBookAccess(w, r, u, srcID); !ok {
+			return
 		}
 		files, err := s.Store.ListBookFiles(ctx, srcID, boolPtr(true))
 		if err != nil || len(files) == 0 {
@@ -182,10 +200,22 @@ func (s *Server) attachFile(w http.ResponseWriter, r *http.Request) {
 			if f.FilePath == "" {
 				continue
 			}
-			if body.MoveFiles {
-				dst := filepath.Join(filepath.Dir(f.FilePath), f.FileName)
-				if err := os.Rename(f.FilePath, dst); err == nil {
-					_, _ = s.Store.DB.ExecContext(ctx, `UPDATE book_file SET file_path=? WHERE id=?`, dst, f.ID)
+			if body.MoveFiles && targetDir != "" {
+				base := filepath.Base(f.FileName)
+				if base == "" || base == "." {
+					base = filepath.Base(f.FilePath)
+				}
+				dst := filepath.Join(targetDir, base)
+				if dst != f.FilePath {
+					if _, serr := os.Stat(dst); serr == nil {
+						ext := filepath.Ext(base)
+						stem := strings.TrimSuffix(base, ext)
+						dst = filepath.Join(targetDir, stem+"-"+strconv.FormatInt(f.ID, 10)+ext)
+					}
+					s.suppressWatchPath(f.FilePath, dst)
+					if err := moveFileSafe(f.FilePath, dst); err == nil {
+						_, _ = s.Store.DB.ExecContext(ctx, `UPDATE book_file SET file_path=?, file_name=? WHERE id=?`, dst, filepath.Base(dst), f.ID)
+					}
 				}
 			}
 			_, _ = s.Store.DB.ExecContext(ctx, `UPDATE book_file SET book_id=? WHERE id=?`, targetID, f.ID)
@@ -200,7 +230,11 @@ func (s *Server) attachFile(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Store.LogAudit(ctx, &u.ID, u.Username, "BOOK_FILE_DETACHED", "book", &targetID, "attach-file")
 	b, _ := s.Store.GetBook(ctx, targetID, u.ID)
-	writeJSON(w, 200, map[string]any{"book": b, "deletedSourceBookIds": moved})
+	s.broadcastBookUpdate(b)
+	if len(moved) > 0 {
+		s.broadcastBooksRemove(moved)
+	}
+	writeJSON(w, 200, map[string]any{"updatedBook": b, "deletedSourceBookIds": moved})
 }
 
 // --- viewer settings ---
@@ -270,6 +304,9 @@ func (s *Server) downloadAll(w http.ResponseWriter, r *http.Request) {
 	bookID, err := pathInt64(r, "bookId")
 	if err != nil {
 		writeErr(w, 400, "invalid bookId")
+		return
+	}
+	if _, ok := s.requireBookAccess(w, r, u, bookID); !ok {
 		return
 	}
 	files, err := s.Store.ListBookFiles(r.Context(), bookID, nil)
@@ -414,13 +451,20 @@ func (s *Server) uploadAdditionalFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) downloadBookFile(w http.ResponseWriter, r *http.Request) {
-	_, ok := requireUser(w, r)
+	u, ok := requireUser(w, r)
 	if !ok {
+		return
+	}
+	if !u.Permissions.Admin && !u.Permissions.CanDownload {
+		writeErr(w, 403, "Forbidden")
 		return
 	}
 	bookID, err := pathInt64(r, "bookId")
 	if err != nil {
 		writeErr(w, 400, "invalid bookId")
+		return
+	}
+	if _, ok := s.requireBookAccess(w, r, u, bookID); !ok {
 		return
 	}
 	fileID, err := pathInt64(r, "fileId")
@@ -486,6 +530,9 @@ func (s *Server) detachBookFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid bookId")
 		return
 	}
+	if _, ok := s.requireBookAccess(w, r, u, bookID); !ok {
+		return
+	}
 	fileID, err := pathInt64(r, "fileId")
 	if err != nil {
 		writeErr(w, 400, "invalid fileId")
@@ -501,8 +548,11 @@ func (s *Server) detachBookFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Store.LogAudit(r.Context(), &u.ID, u.Username, "BOOK_FILE_DETACHED", "book", &newID, "detach")
-	b, _ := s.Store.GetBook(r.Context(), newID, u.ID)
-	writeJSON(w, 200, map[string]any{"book": b, "newBookId": newID})
+	srcBook, _ := s.Store.GetBook(r.Context(), bookID, u.ID)
+	newBook, _ := s.Store.GetBook(r.Context(), newID, u.ID)
+	s.broadcastBookUpdate(srcBook)
+	s.broadcastBookAdd(newBook)
+	writeJSON(w, 200, map[string]any{"sourceBook": srcBook, "newBook": newBook})
 }
 
 // --- bulk metadata ---
@@ -546,8 +596,7 @@ func (s *Server) regenerateCover(w http.ResponseWriter, r *http.Request) {
 }
 
 // regenerateOneCover re-extracts the embedded cover from the book file
-// when possible, and always clears the cached cover/thumbnail so the next
-// request re-reads from disk or falls back to the placeholder.
+// when possible without destructively deleting an existing cover.
 func (s *Server) regenerateOneCover(bookID int64) {
 	if bookID <= 0 {
 		return
@@ -557,13 +606,55 @@ func (s *Server) regenerateOneCover(bookID int64) {
 		if info, err := metadata.ParseFile(f.FilePath); err == nil && len(info.Cover) > 0 {
 			if h, err := s.Layout.SaveCover(bookID, bytes.NewReader(info.Cover)); err == nil {
 				_ = s.Store.SetCoverHash(ctx, bookID, h)
+				s.broadcastCoverUpdate(bookID, h)
 				return
 			}
 		}
 	}
-	_ = os.Remove(s.Layout.CoverPath(bookID))
-	_ = os.Remove(s.Layout.ThumbnailPath(bookID))
-	_, _ = s.Store.DB.ExecContext(ctx, `UPDATE book SET book_cover_hash=NULL WHERE id=?`, bookID)
+}
+
+func (s *Server) generateOneCustomCover(bookID int64) {
+	if bookID <= 0 {
+		return
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 400, 600))
+	bg := color.RGBA{R: 38, G: 50, B: 74, A: 255}
+	border := color.RGBA{R: 204, G: 185, B: 146, A: 255}
+	for y := 0; y < 600; y++ {
+		for x := 0; x < 400; x++ {
+			if x >= 16 && x < 384 && y >= 16 && y < 584 &&
+				(x < 20 || x >= 380 || y < 20 || y >= 580) {
+				img.Set(x, y, border)
+			} else {
+				img.Set(x, y, bg)
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return
+	}
+	if h, err := s.Layout.SaveCover(bookID, bytes.NewReader(buf.Bytes())); err == nil {
+		_ = s.Store.SetCoverHash(context.Background(), bookID, h)
+		s.broadcastCoverUpdate(bookID, h)
+	}
+}
+
+func (s *Server) generateCustomCover(w http.ResponseWriter, r *http.Request) {
+	u, ok := requireUser(w, r)
+	if !ok {
+		return
+	}
+	bookID, err := pathInt64(r, "bookId")
+	if err != nil {
+		bookID, _ = pathInt64(r, "id")
+	}
+	if _, ok := s.requireBookAccess(w, r, u, bookID); !ok {
+		return
+	}
+	s.generateOneCustomCover(bookID)
+	s.Store.LogAudit(r.Context(), &u.ID, u.Username, "METADATA_UPDATED", "book", &bookID, "generate-custom-cover")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) regenerateCovers(w http.ResponseWriter, r *http.Request) {
@@ -571,12 +662,16 @@ func (s *Server) regenerateCovers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	missingOnly := r.URL.Query().Get("missingOnly") == "true"
 	books, _, err := s.Store.ListBooks(r.Context(), u.ID, nil, "", 0, 0, "")
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
 	for _, b := range books {
+		if missingOnly && s.Layout.HasCover(b.ID) {
+			continue
+		}
 		s.regenerateOneCover(b.ID)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -600,7 +695,10 @@ func (s *Server) bulkCoverOp(op string) http.HandlerFunc {
 			return
 		}
 		for _, id := range body.BookIDs {
-			if op == "regenerate" || op == "custom" {
+			switch op {
+			case "custom":
+				s.generateOneCustomCover(id)
+			case "regenerate":
 				s.regenerateOneCover(id)
 			}
 		}
@@ -617,7 +715,15 @@ func (s *Server) bulkUploadCover(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "Forbidden")
 		return
 	}
-	ids := parseIDList(r.URL.Query().Get("bookIds"))
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeErr(w, 400, "Invalid multipart form")
+		return
+	}
+	rawIDs := strings.TrimSpace(r.FormValue("bookIds"))
+	if rawIDs == "" {
+		rawIDs = r.URL.Query().Get("bookIds")
+	}
+	ids := parseIDList(rawIDs)
 	if len(ids) == 0 {
 		writeErr(w, 400, "bookIds required")
 		return
@@ -628,11 +734,23 @@ func (s *Server) bulkUploadCover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 32<<20))
+	if err != nil || len(data) == 0 {
+		writeErr(w, 400, "failed to read file")
+		return
+	}
+	ctx := r.Context()
 	for _, id := range ids {
-		if _, err := s.Layout.SaveCover(id, file); err != nil {
-			// rewind not possible after first read; read all upfront instead
-			break
+		if _, ok := s.requireBookAccess(w, r, u, id); !ok {
+			return
 		}
+		hash, err := s.Layout.SaveCover(id, bytes.NewReader(data))
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		_ = s.Store.SetCoverHash(ctx, id, hash)
+		s.broadcastCoverUpdate(id, hash)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

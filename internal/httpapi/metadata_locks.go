@@ -76,20 +76,25 @@ func (s *Server) listMetadataProviders(w http.ResponseWriter, r *http.Request) {
 	if _, ok := requireUser(w, r); !ok {
 		return
 	}
-	// Enabled flags reflect providers that Search() can actually query.
+	settings, _ := s.loadAppSettings(r.Context())
+	mps := asMap(settings["metadataProviderSettings"])
+	enabled := func(key string, def bool) bool {
+		if mps == nil {
+			return def
+		}
+		if pm := asMap(mps[key]); pm != nil {
+			if v, ok := pm["enabled"].(bool); ok {
+				return v
+			}
+		}
+		return def
+	}
 	writeJSON(w, 200, []map[string]any{
-		{"name": "Google", "enabled": true},
-		{"name": "OpenLibrary", "enabled": true},
-		{"name": "GoodReads", "enabled": true},
-		{"name": "Kobo", "enabled": true},
-		{"name": "Amazon", "enabled": false},
-		{"name": "Hardcover", "enabled": false},
-		{"name": "Comicvine", "enabled": false},
-		{"name": "Douban", "enabled": false},
-		{"name": "Lubimyczytac", "enabled": false},
-		{"name": "Ranobedb", "enabled": false},
-		{"name": "Audible", "enabled": false},
-		{"name": "AppleBooks", "enabled": false},
+		{"name": "Google", "enabled": enabled("google", true)},
+		{"name": "OpenLibrary", "enabled": enabled("openLibrary", false)},
+		{"name": "GoodReads", "enabled": enabled("goodReads", true)},
+		{"name": "Douban", "enabled": enabled("douban", false)},
+		{"name": "Kobo", "enabled": enabled("kobo", s.Cfg.KoboFetcherURL != "")},
 	})
 }
 

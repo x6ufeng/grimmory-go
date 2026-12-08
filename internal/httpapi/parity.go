@@ -184,21 +184,29 @@ func (s *Server) createBookmark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		BookID int64  `json:"bookId"`
-		Title  string `json:"title"`
-		CFI    string `json:"cfi"`
-		Page   *int   `json:"page"`
+		BookID     int64  `json:"bookId"`
+		Title      string `json:"title"`
+		CFI        string `json:"cfi"`
+		PageNumber *int   `json:"pageNumber"`
+		Page       *int   `json:"page"`
+		Color      string `json:"color"`
+		Notes      string `json:"notes"`
+		Priority   *int   `json:"priority"`
 	}
 	if err := readJSON(r, &body); err != nil || body.BookID == 0 {
 		writeErr(w, 400, "bookId is required")
 		return
 	}
-	id, err := s.Store.CreateBookmark(r.Context(), u.ID, body.BookID, body.Title, body.CFI, body.Page)
+	pg := body.PageNumber
+	if pg == nil {
+		pg = body.Page
+	}
+	bm, err := s.Store.CreateBookmark(r.Context(), u.ID, body.BookID, body.Title, body.CFI, pg, body.Color, body.Notes, body.Priority)
 	if err != nil {
 		storeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"id": id, "bookId": body.BookID, "title": body.Title, "cfi": body.CFI, "page": body.Page})
+	writeJSON(w, 200, bm)
 }
 
 func (s *Server) deleteBookmark(w http.ResponseWriter, r *http.Request) {

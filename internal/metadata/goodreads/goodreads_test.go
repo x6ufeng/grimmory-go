@@ -1,9 +1,13 @@
 package goodreads
 
 import (
+	"context"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -86,5 +90,39 @@ func TestSplitTitle(t *testing.T) {
 	a, b := splitTitle("Dune: Book One")
 	if a != "Dune" || b != "Book One" {
 		t.Fatalf("%q %q", a, b)
+	}
+}
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGoodreadsClientSendsUpdatedKeyAndUA(t *testing.T) {
+	var gotKey, gotUA string
+	gql := testdata(t, "graphql.json")
+	c := Client{
+		GraphQLEndpoint: "https://mock.goodreads/graphql",
+		Cache:           false,
+		HTTP: &http.Client{
+			Transport: rtFunc(func(req *http.Request) (*http.Response, error) {
+				gotKey = req.Header.Get("x-api-key")
+				gotUA = req.Header.Get("User-Agent")
+				return &http.Response{
+					StatusCode: 200,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(string(gql))),
+				}, nil
+			}),
+		},
+	}
+	r, err := c.FetchID(context.Background(), "41817486")
+	if err != nil || r == nil {
+		t.Fatalf("FetchID err=%v r=%v", err, r)
+	}
+	if gotKey != "da2-qadjawzt4vafhfci5we3sf65pe" {
+		t.Fatalf("unexpected api key %q", gotKey)
+	}
+	if !strings.Contains(gotUA, "Firefox/") {
+		t.Fatalf("unexpected UA %q", gotUA)
 	}
 }

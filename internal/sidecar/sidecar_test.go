@@ -1,6 +1,7 @@
 package sidecar
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -71,5 +72,32 @@ func TestToModel(t *testing.T) {
 	}
 	if out.SeriesName != "S" || len(out.Authors) != 1 {
 		t.Fatalf("%+v", out)
+	}
+}
+
+func TestWriteWithCoverAndReadCover(t *testing.T) {
+	dir := t.TempDir()
+	book := filepath.Join(dir, "CoverBook.epub")
+	_ = os.WriteFile(book, []byte("x"), 0o644)
+	cov := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02}
+
+	if _, err := WriteWithCover(book, model.BookMetadata{Title: "C"}, cov, false); err != nil {
+		t.Fatal(err)
+	}
+	docNoCov, _ := Read(book)
+	if docNoCov.Cover != nil {
+		t.Fatalf("expected nil Cover when includeCover=false, got %+v", docNoCov.Cover)
+	}
+
+	if _, err := WriteWithCover(book, model.BookMetadata{Title: "C"}, cov, true); err != nil {
+		t.Fatal(err)
+	}
+	docCov, _ := Read(book)
+	if docCov.Cover == nil || docCov.Cover.Path != "CoverBook.cover.jpg" {
+		t.Fatalf("expected Cover.Path=CoverBook.cover.jpg, got %+v", docCov.Cover)
+	}
+	got, err := ReadCover(book, docCov)
+	if err != nil || !bytes.Equal(got, cov) {
+		t.Fatalf("ReadCover=%v err=%v", got, err)
 	}
 }

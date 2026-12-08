@@ -22,14 +22,14 @@ func Open(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
 	// modernc.org/sqlite DSN options.
-	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_time_format=sqlite"
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_time_format=sqlite&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// SQLite + WAL is safe with a single writer; keep the pool small.
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(2)
+	// SQLite + WAL is safe with a single writer; keep the pool at 1 to avoid lock-upgrade deadlocks.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
@@ -125,11 +125,13 @@ func splitSQL(script string) []string {
 		c := rune(s[i])
 		if quote != 0 {
 			b.WriteRune(c)
+			if c == '\'' && quote == '\'' && i+1 < len(s) && s[i+1] == '\'' {
+				b.WriteByte(s[i+1])
+				i += 2
+				continue
+			}
 			if c == quote {
 				quote = 0
-			} else if c == '\'' && quote == '\'' && i+1 < len(s) && s[i+1] == '\'' {
-				b.WriteByte(s[i+1])
-				i++
 			}
 			i++
 			continue

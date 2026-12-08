@@ -42,7 +42,8 @@ func Matches(book model.Book, raw string) bool {
 	if err != nil {
 		return false
 	}
-	return matchNode(book, n)
+	idx := buildSeriesIndex([]model.Book{book})
+	return matchNode(book, n, idx)
 }
 
 // Filter keeps books that match raw filterJson.
@@ -54,16 +55,116 @@ func Filter(books []model.Book, raw string) []model.Book {
 	if err != nil {
 		return nil
 	}
+	idx := buildSeriesIndex(books)
 	out := make([]model.Book, 0, len(books))
 	for _, b := range books {
-		if matchNode(b, n) {
+		if matchNode(b, n, idx) {
 			out = append(out, b)
 		}
 	}
 	return out
 }
 
-func matchNode(b model.Book, n Node) bool {
+type seriesStats struct {
+	books       []model.Book
+	numbers     []float64
+	hasDup      bool
+	hasGap      bool
+	missingFirst bool
+	missingLast bool
+	status      string
+}
+
+type seriesIndex map[string]*seriesStats
+
+func buildSeriesIndex(books []model.Book) seriesIndex {
+	idx := seriesIndex{}
+	for _, b := range books {
+		if b.Metadata == nil || strings.TrimSpace(b.Metadata.SeriesName) == "" {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(b.Metadata.SeriesName))
+		st := idx[key]
+		if st == nil {
+			st = &seriesStats{}
+			idx[key] = st
+		}
+		st.books = append(st.books, b)
+		if b.Metadata.SeriesNumber != nil {
+			st.numbers = append(st.numbers, *b.Metadata.SeriesNumber)
+		}
+	}
+	for _, st := range idx {
+		// Status calculation
+		allRead := len(st.books) > 0
+		anyStarted := false
+		var seriesTotal int
+		for _, b := range st.books {
+			rs := ""
+			if b.ReadStatus != nil {
+				rs = strings.ToUpper(*b.ReadStatus)
+			}
+			if rs != "READ" {
+				allRead = false
+			}
+			if rs == "READING" || rs == "RE_READING" || rs == "PAUSED" || rs == "PARTIALLY_READ" || rs == "READ" {
+				anyStarted = true
+			}
+			if b.Metadata != nil && b.Metadata.SeriesTotal != nil && *b.Metadata.SeriesTotal > seriesTotal {
+				seriesTotal = *b.Metadata.SeriesTotal
+			}
+		}
+		switch {
+		case allRead && seriesTotal > 0 && len(st.books) >= seriesTotal:
+			st.status = "completed"
+		case allRead:
+			st.status = "fully_read"
+		case anyStarted:
+			st.status = "reading"
+		case seriesTotal > 0 && len(st.books) < seriesTotal:
+			st.status = "ongoing"
+		default:
+			st.status = "not_started"
+		}
+
+		// Gaps calculation over integer positions
+		seen := map[int]int{}
+		minNum, maxNum := 0, 0
+		for _, num := range st.numbers {
+			n := int(num)
+			if float64(n) != num || n <= 0 {
+				continue
+			}
+			seen[n]++
+			if seen[n] > 1 {
+				st.hasDup = true
+			}
+			if minNum == 0 || n < minNum {
+				minNum = n
+			}
+			if n > maxNum {
+				maxNum = n
+			}
+		}
+		if minNum > 1 {
+			st.missingFirst = true
+			st.hasGap = true
+		}
+		if seriesTotal > 0 && maxNum < seriesTotal {
+			st.missingLast = true
+			st.hasGap = true
+		}
+		for i := 1; i <= maxNum; i++ {
+			if seen[i] == 0 {
+				st.hasGap = true
+				break
+			}
+		}
+	}
+	return idx
+}
+
+func matchNode(b model.Book, n Node, idx seriesIndex) bool {
 	t := strings.ToLower(strings.TrimSpace(n.Type))
 	if t == "" && n.Field != "" {
 		t = "rule"
@@ -78,25 +179,25 @@ func matchNode(b model.Book, n Node) bool {
 		}
 		if join == "or" {
 			for _, r := range n.Rules {
-				if matchNode(b, r) {
+				if matchNode(b, r, idx) {
 					return true
 				}
 			}
 			return false
 		}
 		for _, r := range n.Rules {
-			if !matchNode(b, r) {
+			if !matchNode(b, r, idx) {
 				return false
 			}
 		}
 		return true
 	}
-	return matchRule(b, n)
+	return matchRule(b, n, idx)
 }
 
-func matchRule(b model.Book, n Node) bool {
+func matchRule(b model.Book, n Node, idx seriesIndex) bool {
 	op := strings.ToLower(strings.TrimSpace(n.Operator))
-	vals := fieldValues(b, n.Field)
+	vals := fieldValues(b, n.Field, idx)
 	switch op {
 	case "is_empty":
 		return allEmpty(vals)
@@ -157,7 +258,7 @@ func matchRule(b model.Book, n Node) bool {
 		wants := asList(n.Value)
 		for _, w := range wants {
 			for _, v := range vals {
-				if cmpText(v, w) == 0 || strings.Contains(strings.ToLower(v), strings.ToLower(w)) {
+				if cmpText(v, w) == 0 {
 					return true
 				}
 			}
@@ -168,7 +269,7 @@ func matchRule(b model.Book, n Node) bool {
 		for _, w := range wants {
 			ok := false
 			for _, v := range vals {
-				if cmpText(v, w) == 0 || strings.Contains(strings.ToLower(v), strings.ToLower(w)) {
+				if cmpText(v, w) == 0 {
 					ok = true
 					break
 				}
@@ -182,7 +283,7 @@ func matchRule(b model.Book, n Node) bool {
 		wants := asList(n.Value)
 		for _, w := range wants {
 			for _, v := range vals {
-				if cmpText(v, w) == 0 || strings.Contains(strings.ToLower(v), strings.ToLower(w)) {
+				if cmpText(v, w) == 0 {
 					return false
 				}
 			}
@@ -215,14 +316,14 @@ func matchRule(b model.Book, n Node) bool {
 		s := firstNonEmpty(vals)
 		return dateInRange(s, stringify(n.ValueStart), stringify(n.ValueEnd))
 	case "within_last", "older_than", "this_period":
-		return matchRelativeDate(firstNonEmpty(vals), op, n.Value)
+		return matchRelativeDate(firstNonEmpty(vals), op, n.Value, n.ValueEnd)
 	default:
 		// Unknown operator: do not exclude the book.
 		return true
 	}
 }
 
-func fieldValues(b model.Book, field string) []string {
+func fieldValues(b model.Book, field string, idx seriesIndex) []string {
 	m := b.Metadata
 	if m == nil {
 		m = &model.BookMetadata{Title: b.Title}
@@ -286,6 +387,11 @@ func fieldValues(b model.Book, field string) []string {
 		if b.ReadStatus != nil {
 			return []string{*b.ReadStatus}
 		}
+	case "readingProgress":
+		pct := maxBookProgress(b)
+		if pct != nil {
+			return []string{strconv.FormatFloat(*pct, 'f', -1, 64)}
+		}
 	case "dateFinished":
 		if b.DateFinished != nil {
 			return []string{*b.DateFinished}
@@ -306,12 +412,244 @@ func fieldValues(b model.Book, field string) []string {
 		if b.AddedOn != nil {
 			return []string{*b.AddedOn}
 		}
+	case "isPhysical":
+		if b.IsPhysical != nil && *b.IsPhysical {
+			return []string{"true"}
+		}
+		return []string{"false"}
+	case "abridged":
+		if m.Abridged != nil && *m.Abridged {
+			return []string{"true"}
+		}
+		return []string{"false"}
+	case "ageRating":
+		if m.AgeRating != nil {
+			return []string{strconv.Itoa(*m.AgeRating)}
+		}
+	case "contentRating":
+		return []string{m.ContentRating}
+	case "metadataScore":
+		if b.MetadataMatchScore != nil {
+			return []string{strconv.FormatFloat(*b.MetadataMatchScore, 'f', -1, 64)}
+		}
 	case "amazonRating":
 		if m.AmazonRating != nil {
 			return []string{strconv.FormatFloat(*m.AmazonRating, 'f', -1, 64)}
 		}
+	case "amazonReviewCount":
+		if m.AmazonReviews != nil {
+			return []string{strconv.Itoa(*m.AmazonReviews)}
+		}
+	case "asin":
+		return []string{m.Asin}
+	case "goodreadsRating":
+		if m.GoodreadsRating != nil {
+			return []string{strconv.FormatFloat(*m.GoodreadsRating, 'f', -1, 64)}
+		}
+	case "goodreadsReviewCount":
+		if m.GoodreadsReviews != nil {
+			return []string{strconv.Itoa(*m.GoodreadsReviews)}
+		}
+	case "goodreadsId":
+		return []string{m.GoodreadsID}
+	case "googleId":
+		return []string{m.GoogleID}
+	case "openlibraryId":
+		return []string{m.OpenlibraryID}
+	case "doubanRating":
+		if m.DoubanRating != nil {
+			return []string{strconv.FormatFloat(*m.DoubanRating, 'f', -1, 64)}
+		}
+	case "doubanReviewCount":
+		if m.DoubanReviews != nil {
+			return []string{strconv.Itoa(*m.DoubanReviews)}
+		}
+	case "doubanId":
+		return []string{m.DoubanID}
+	case "metadataPresence":
+		return metadataPresenceFields(b, m)
+	case "seriesStatus":
+		if st := idx[strings.ToLower(strings.TrimSpace(m.SeriesName))]; st != nil {
+			return []string{st.status}
+		}
+	case "seriesGaps":
+		if st := idx[strings.ToLower(strings.TrimSpace(m.SeriesName))]; st != nil {
+			var out []string
+			if st.hasGap {
+				out = append(out, "any_gap")
+			}
+			if st.missingFirst {
+				out = append(out, "missing_first")
+			}
+			if st.missingLast {
+				out = append(out, "missing_latest")
+			}
+			if st.hasDup {
+				out = append(out, "duplicate_number")
+			}
+			return out
+		}
+	case "seriesPosition":
+		if st := idx[strings.ToLower(strings.TrimSpace(m.SeriesName))]; st != nil && m.SeriesNumber != nil {
+			return seriesPositions(b, st)
+		}
 	}
 	return nil
+}
+
+func maxBookProgress(b model.Book) *float64 {
+	var best *float64
+	for _, p := range []any{b.EpubProgress, b.PdfProgress, b.CbxProgress, b.KoboProgress, b.KoreaderProgress} {
+		mp, ok := p.(map[string]any)
+		if !ok || mp == nil {
+			continue
+		}
+		if pct, ok := asNumber(mp["percentage"]); ok {
+			if best == nil || pct > *best {
+				v := pct
+				best = &v
+			}
+		}
+	}
+	if best == nil && b.ReadStatus != nil && strings.EqualFold(*b.ReadStatus, "READ") {
+		v := 100.0
+		return &v
+	}
+	return best
+}
+
+func metadataPresenceFields(b model.Book, m *model.BookMetadata) []string {
+	var out []string
+	if strings.TrimSpace(m.Title) != "" {
+		out = append(out, "title")
+	}
+	if strings.TrimSpace(m.Subtitle) != "" {
+		out = append(out, "subtitle")
+	}
+	if strings.TrimSpace(m.Description) != "" {
+		out = append(out, "description")
+	}
+	if strings.TrimSpace(m.ThumbnailURL) != "" {
+		out = append(out, "thumbnailUrl")
+	}
+	if strings.TrimSpace(m.Publisher) != "" {
+		out = append(out, "publisher")
+	}
+	if m.PublishedDate != nil && strings.TrimSpace(*m.PublishedDate) != "" {
+		out = append(out, "publishedDate")
+	}
+	if strings.TrimSpace(m.Language) != "" {
+		out = append(out, "language")
+	}
+	if m.PageCount != nil && *m.PageCount > 0 {
+		out = append(out, "pageCount")
+	}
+	if len(m.Authors) > 0 {
+		out = append(out, "authors")
+	}
+	if len(m.Categories) > 0 {
+		out = append(out, "categories")
+	}
+	if len(m.Moods) > 0 {
+		out = append(out, "moods")
+	}
+	if len(m.Tags) > 0 {
+		out = append(out, "tags")
+	}
+	if strings.TrimSpace(m.SeriesName) != "" {
+		out = append(out, "seriesName")
+	}
+	if m.SeriesNumber != nil {
+		out = append(out, "seriesNumber")
+	}
+	if m.SeriesTotal != nil {
+		out = append(out, "seriesTotal")
+	}
+	if strings.TrimSpace(m.Isbn13) != "" {
+		out = append(out, "isbn13")
+	}
+	if strings.TrimSpace(m.Isbn10) != "" {
+		out = append(out, "isbn10")
+	}
+	if m.AgeRating != nil {
+		out = append(out, "ageRating")
+	}
+	if strings.TrimSpace(m.ContentRating) != "" {
+		out = append(out, "contentRating")
+	}
+	if b.PersonalRating != nil {
+		out = append(out, "personalRating")
+	}
+	if strings.TrimSpace(m.Narrator) != "" {
+		out = append(out, "narrator")
+	}
+	if m.Abridged != nil {
+		out = append(out, "abridged")
+	}
+	if strings.TrimSpace(m.GoodreadsID) != "" {
+		out = append(out, "goodreadsId")
+	}
+	if strings.TrimSpace(m.GoogleID) != "" {
+		out = append(out, "googleId")
+	}
+	if strings.TrimSpace(m.OpenlibraryID) != "" {
+		out = append(out, "openlibraryId")
+	}
+	if strings.TrimSpace(m.DoubanID) != "" {
+		out = append(out, "doubanId")
+	}
+	if strings.TrimSpace(m.Asin) != "" {
+		out = append(out, "asin")
+	}
+	return out
+}
+
+func seriesPositions(b model.Book, st *seriesStats) []string {
+	if b.Metadata == nil || b.Metadata.SeriesNumber == nil {
+		return nil
+	}
+	cur := *b.Metadata.SeriesNumber
+	var minNum, maxNum float64
+	first := true
+	var nextUnread *float64
+	for _, sb := range st.books {
+		if sb.Metadata == nil || sb.Metadata.SeriesNumber == nil {
+			continue
+		}
+		n := *sb.Metadata.SeriesNumber
+		if first {
+			minNum, maxNum = n, n
+			first = false
+		} else {
+			if n < minNum {
+				minNum = n
+			}
+			if n > maxNum {
+				maxNum = n
+			}
+		}
+		rs := ""
+		if sb.ReadStatus != nil {
+			rs = strings.ToUpper(*sb.ReadStatus)
+		}
+		if rs != "READ" {
+			if nextUnread == nil || n < *nextUnread {
+				v := n
+				nextUnread = &v
+			}
+		}
+	}
+	var out []string
+	if !first && cur == minNum {
+		out = append(out, "first_in_series")
+	}
+	if !first && cur == maxNum {
+		out = append(out, "last_in_series")
+	}
+	if nextUnread != nil && cur == *nextUnread {
+		out = append(out, "next_unread")
+	}
+	return out
 }
 
 func allEmpty(vals []string) bool {
@@ -471,83 +809,92 @@ func dateInRange(have, start, end string) bool {
 	return true
 }
 
-// value for within_last / older_than is typically {"amount":30,"unit":"days"} or "30d".
-func matchRelativeDate(have, op string, value any) bool {
+// value for within_last / older_than is typically value=amount, valueEnd=unit (days/weeks/months/years),
+// or legacy {"amount":30,"unit":"days"} / "30d".
+func matchRelativeDate(have, op string, value, valueEnd any) bool {
 	t, ok := parseDate(have)
 	if !ok {
 		return false
 	}
 	now := time.Now()
-	amount, unit := relative(value)
-	var d time.Duration
-	switch strings.ToLower(unit) {
-	case "day", "days":
-		d = time.Duration(amount) * 24 * time.Hour
-	case "week", "weeks":
-		d = time.Duration(amount) * 7 * 24 * time.Hour
-	case "month", "months":
-		d = time.Duration(amount) * 30 * 24 * time.Hour
-	case "year", "years":
-		d = time.Duration(amount) * 365 * 24 * time.Hour
-	case "hour", "hours":
-		d = time.Duration(amount) * time.Hour
-	default:
-		d = time.Duration(amount) * 24 * time.Hour
-	}
-	switch op {
-	case "within_last":
-		return !t.Before(now.Add(-d))
-	case "older_than":
-		return t.Before(now.Add(-d))
-	case "this_period":
-		u := strings.ToLower(stringify(value))
+	if op == "this_period" {
+		u := strings.ToLower(strings.TrimSpace(stringify(value)))
+		if u == "" {
+			u = "year"
+		}
 		switch u {
 		case "year":
 			return t.Year() == now.Year()
 		case "month":
 			return t.Year() == now.Year() && t.Month() == now.Month()
+		case "week":
+			yearHave, weekHave := t.ISOWeek()
+			yearNow, weekNow := now.ISOWeek()
+			return yearHave == yearNow && weekHave == weekNow
 		default:
-			_, weekHave := t.ISOWeek()
-			_, weekNow := now.ISOWeek()
-			return t.Year() == now.Year() && weekHave == weekNow
+			return t.Year() == now.Year()
 		}
+	}
+
+	amount, unit := relative(value, valueEnd)
+	var cutoff time.Time
+	switch strings.ToLower(unit) {
+	case "day", "days", "d":
+		cutoff = now.Add(-time.Duration(amount) * 24 * time.Hour)
+	case "week", "weeks", "w":
+		cutoff = now.Add(-time.Duration(amount) * 7 * 24 * time.Hour)
+	case "month", "months", "m":
+		cutoff = now.AddDate(0, -amount, 0)
+	case "year", "years", "y":
+		cutoff = now.AddDate(-amount, 0, 0)
+	case "hour", "hours", "h":
+		cutoff = now.Add(-time.Duration(amount) * time.Hour)
+	default:
+		cutoff = now.Add(-time.Duration(amount) * 24 * time.Hour)
+	}
+	switch op {
+	case "within_last":
+		return !t.Before(cutoff)
+	case "older_than":
+		return t.Before(cutoff)
 	}
 	return false
 }
 
-func relative(v any) (int, string) {
+func relative(v, vEnd any) (int, string) {
+	unitOverride := strings.TrimSpace(stringify(vEnd))
+	var amount int
+	var unit string
 	switch t := v.(type) {
 	case map[string]any:
 		n, _ := asNumber(t["amount"])
-		unit := stringify(t["unit"])
+		unit = stringify(t["unit"])
 		if unit == "" {
 			unit = stringify(t["period"])
 		}
-		if unit == "" {
-			unit = "days"
-		}
-		return int(n), unit
+		amount = int(n)
 	case float64:
-		return int(t), "days"
+		amount = int(t)
 	case string:
 		s := strings.TrimSpace(t)
 		i := 0
 		for i < len(s) && (s[i] >= '0' && s[i] <= '9') {
 			i++
 		}
-		n := 0
 		if i > 0 {
-			n, _ = strconv.Atoi(s[:i])
+			amount, _ = strconv.Atoi(s[:i])
 		}
-		unit := strings.TrimSpace(s[i:])
-		if unit == "" {
-			unit = "days"
-		}
-		return n, unit
+		unit = strings.TrimSpace(s[i:])
 	default:
 		if n, ok := asNumber(v); ok {
-			return int(n), "days"
+			amount = int(n)
 		}
-		return 0, "days"
 	}
+	if unitOverride != "" {
+		unit = unitOverride
+	}
+	if unit == "" {
+		unit = "days"
+	}
+	return amount, unit
 }

@@ -5,6 +5,7 @@ import (
 	"embed"
 	"io/fs"
 	"net/http"
+	"strings"
 )
 
 //go:embed all:files
@@ -25,6 +26,10 @@ func Handler() http.Handler {
 	fileServer := http.FileServer(http.FS(root))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		if strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/komga/") {
+			http.NotFound(w, r)
+			return
+		}
 		if p != "/" {
 			if f, err := root.Open(p[1:]); err == nil {
 				stat, _ := f.(fs.File).Stat()
@@ -35,6 +40,7 @@ func Handler() http.Handler {
 				}
 			}
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		http.ServeFileFS(w, r, root, "index.html")
 	})
 }

@@ -426,10 +426,16 @@ func (s *Store) FindDuplicates(ctx context.Context, libraryID int64, matchByIsbn
 		}
 		groups[key] = append(groups[key], id)
 	}
+	type titleItem struct {
+		id    int64
+		title string
+	}
+	var titleItems []titleItem
 	for rows2.Next() {
 		var id, pathID int64
 		var isbn13, isbn10, google, ol, asin, gr, title, fn, fp string
 		if err := rows2.Scan(&id, &isbn13, &isbn10, &google, &ol, &asin, &gr, &title, &pathID, &fn, &fp); err != nil {
+			rows2.Close()
 			return nil, err
 		}
 		isbn := normalizeISBN(isbn13)
@@ -447,9 +453,7 @@ func (s *Store) FindDuplicates(ctx context.Context, libraryID int64, matchByIsbn
 			}
 		}
 		if matchByTitleAuthor && title != "" {
-			var authors string
-			_ = s.DB.QueryRowContext(ctx, `SELECT GROUP_CONCAT(a.name, '|') FROM book_metadata_author_mapping m JOIN author a ON a.id=m.author_id WHERE m.book_id=? ORDER BY a.name`, id).Scan(&authors)
-			add("title:"+title+"|"+authors, id)
+			titleItems = append(titleItems, titleItem{id: id, title: title})
 		}
 		if matchByDirectory && pathID > 0 {
 			add("dir:"+itoa64(pathID), id)
@@ -457,6 +461,16 @@ func (s *Store) FindDuplicates(ctx context.Context, libraryID int64, matchByIsbn
 		if matchByFilename && fn != "" {
 			add("file:"+strings.ToLower(fn), id)
 		}
+	}
+	if err := rows2.Err(); err != nil {
+		rows2.Close()
+		return nil, err
+	}
+	rows2.Close()
+	for _, it := range titleItems {
+		var authors string
+		_ = s.DB.QueryRowContext(ctx, `SELECT GROUP_CONCAT(a.name, '|') FROM book_metadata_author_mapping m JOIN author a ON a.id=m.author_id WHERE m.book_id=? ORDER BY a.name`, it.id).Scan(&authors)
+		add("title:"+it.title+"|"+authors, it.id)
 	}
 	out := []DuplicateGroup{}
 	for k, ids := range groups {

@@ -46,7 +46,7 @@ interface TimeWindow {
   readonly segments: readonly PlacedSegment[];
 }
 
-const FORMATS: readonly StatsWeekSession['format'][] = ['EPUB', 'PDF', 'CBX', 'AUDIOBOOK', 'MOBI', 'AZW3', 'FB2'];
+const FORMATS: readonly StatsWeekSession['format'][] = ['EPUB', 'PDF', 'CBX', 'MOBI', 'AZW3', 'FB2'];
 const DAYS = [0, 1, 2, 3, 4, 5, 6];
 const DAY_BOUNDARIES = [...DAYS.map((day) => day - 0.5), 6.5];
 const MINIMUM_SPAN_HOURS = 2;

@@ -6,7 +6,7 @@ import {
   BOOK_CONTENT_RATINGS,
 } from '../../features/book/data/book-values';
 import type {BookQueryFacetKey} from '../../features/book/data/book-query-params';
-import type {MetadataProviderId} from './metadata-providers';
+import {ACTIVE_METADATA_PROVIDER_IDS, type MetadataProviderId} from './metadata-providers';
 
 type MetadataValueKind = 'string' | 'text' | 'date' | 'number' | 'boolean' | 'list' | 'set';
 type MetadataLockOnlyKind = 'image' | 'reviews';
@@ -194,6 +194,14 @@ export const METADATA_PROVIDER_FIELDS: readonly MetadataProviderField[] = METADA
 
 export const METADATA_PROVIDER_SCORE_FIELDS: readonly MetadataProviderScoreField[] = METADATA_PROVIDER_FIELDS.filter(
   (field): field is MetadataProviderScoreField => field.providerRole !== 'id',
+);
+
+export const ACTIVE_METADATA_PROVIDER_FIELDS: readonly MetadataProviderField[] = METADATA_PROVIDER_FIELDS.filter(
+  field => ACTIVE_METADATA_PROVIDER_IDS.has(field.provider),
+);
+
+export const ACTIVE_METADATA_PROVIDER_SCORE_FIELDS: readonly MetadataProviderScoreField[] = METADATA_PROVIDER_SCORE_FIELDS.filter(
+  field => ACTIVE_METADATA_PROVIDER_IDS.has(field.provider),
 );
 
 export function providerFieldRecord<Field extends MetadataProviderField, T>(

@@ -209,20 +209,30 @@ func (s *Store) ListUsers(ctx context.Context) ([]*UserRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []*UserRow
+	var ids []int64
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, err
 		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	var out []*UserRow
+	for _, id := range ids {
 		u, err := s.GetUserByID(ctx, id)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, u)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (u *UserRow) ToDTO(libs []model.Library, settings map[string]any) model.User {
@@ -266,10 +276,16 @@ func (s *Store) UserLibraries(ctx context.Context, userID int64, admin bool) ([]
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		ids = append(ids, id)
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
 	var out []model.Library
 	for _, id := range ids {
 		lib, err := s.GetLibrary(ctx, id)

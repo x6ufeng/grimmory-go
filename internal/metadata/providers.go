@@ -10,9 +10,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/x6ufeng/grimmory-go/internal/metadata/douban"
 	"github.com/x6ufeng/grimmory-go/internal/metadata/goodreads"
 	"github.com/x6ufeng/grimmory-go/internal/metadata/kobo"
 )
+
+// SearchOptions configures per-request metadata provider parameters.
+type SearchOptions struct {
+	KoboStore      string
+	GoogleAPIKey   string
+	GoogleLanguage string
+}
 
 var httpClient = &http.Client{Timeout: 15 * time.Second}
 
@@ -22,41 +30,49 @@ var KoboFetcherURL string
 // DefaultKoboStore is used when settings do not pick a store.
 var DefaultKoboStore = kobo.DefaultStore
 
-// Search queries built-in providers (Google Books, Open Library, Kobo Store).
-// Amazon is listed for API compatibility but is not scraped here.
+// Search queries built-in providers (Google Books, Open Library, Goodreads, Douban, Kobo Store).
 func Search(title, author, isbn, provider string) ([]Info, error) {
-	return SearchCtx(context.Background(), title, author, isbn, provider, "")
+	return SearchWithOptions(context.Background(), title, author, isbn, provider, SearchOptions{})
 }
 
 // SearchCtx is Search with a context and optional Kobo store path (e.g. "tw/zh").
 func SearchCtx(ctx context.Context, title, author, isbn, provider, koboStore string) ([]Info, error) {
+	return SearchWithOptions(ctx, title, author, isbn, provider, SearchOptions{KoboStore: koboStore})
+}
+
+// SearchWithOptions queries the requested metadata provider with optional API key / locale settings.
+func SearchWithOptions(ctx context.Context, title, author, isbn, provider string, opts SearchOptions) ([]Info, error) {
 	provider = strings.ToUpper(strings.TrimSpace(provider))
 	switch provider {
 	case "KOBO", "KOBO_STORE", "KOBOSTORE":
-		return SearchKobo(ctx, title, author, isbn, koboStore)
+		return SearchKobo(ctx, title, author, isbn, opts.KoboStore)
 	case "GOODREADS", "GOOD_READS", "GOODREADS.COM":
 		return SearchGoodreads(ctx, title, author, isbn)
+	case "DOUBAN":
+		return SearchDouban(ctx, title, author, isbn)
 	case "GOOGLE", "GOOGLE_BOOKS", "":
-		items, err := SearchGoogle(title, author, isbn)
+		items, err := SearchGoogleWithOptions(ctx, title, author, isbn, opts)
 		if err != nil && provider != "" {
 			return nil, err
 		}
 		if len(items) > 0 || provider != "" {
 			return items, err
 		}
-		return SearchOpenLibrary(title, author, isbn)
+		return SearchOpenLibraryWithContext(ctx, title, author, isbn)
 	case "OPENLIB", "OPEN_LIBRARY", "OPENLIBRARY":
-		return SearchOpenLibrary(title, author, isbn)
-	case "AMAZON":
-		// No official public API. Return empty rather than scrape.
-		return []Info{}, nil
+		return SearchOpenLibraryWithContext(ctx, title, author, isbn)
 	default:
-		// Try Google first for unknown names.
-		return SearchGoogle(title, author, isbn)
+		// Cut/unsupported providers (Amazon, Hardcover, ComicVine, Lubimyczytac, RanobeDB, Audible, AppleBooks)
+		// return empty rather than silently faking Google Books results.
+		return []Info{}, nil
 	}
 }
 
 func SearchGoogle(title, author, isbn string) ([]Info, error) {
+	return SearchGoogleWithOptions(context.Background(), title, author, isbn, SearchOptions{})
+}
+
+func SearchGoogleWithOptions(ctx context.Context, title, author, isbn string, opts SearchOptions) ([]Info, error) {
 	q := ""
 	if isbn != "" {
 		q = "isbn:" + isbn
@@ -74,7 +90,17 @@ func SearchGoogle(title, author, isbn string) ([]Info, error) {
 		return nil, nil
 	}
 	u := "https://www.googleapis.com/books/v1/volumes?maxResults=10&q=" + url.QueryEscape(q)
-	resp, err := httpClient.Get(u)
+	if strings.TrimSpace(opts.GoogleLanguage) != "" {
+		u += "&langRestrict=" + url.QueryEscape(strings.TrimSpace(opts.GoogleLanguage))
+	}
+	if strings.TrimSpace(opts.GoogleAPIKey) != "" {
+		u += "&key=" + url.QueryEscape(strings.TrimSpace(opts.GoogleAPIKey))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +156,9 @@ func SearchGoogle(title, author, isbn string) ([]Info, error) {
 			coverURL = v.ImageLinks.Small
 		}
 		if coverURL != "" {
-			info.Cover = fetchBytes(strings.Replace(coverURL, "http://", "https://", 1))
+			coverURL = strings.Replace(coverURL, "http://", "https://", 1)
+			coverURL = strings.Replace(coverURL, "&edge=curl", "", 1)
+			info.ThumbnailURL = coverURL
 		}
 		out = append(out, info)
 	}
@@ -141,6 +169,10 @@ func SearchGoogle(title, author, isbn string) ([]Info, error) {
 }
 
 func SearchOpenLibrary(title, author, isbn string) ([]Info, error) {
+	return SearchOpenLibraryWithContext(context.Background(), title, author, isbn)
+}
+
+func SearchOpenLibraryWithContext(ctx context.Context, title, author, isbn string) ([]Info, error) {
 	q := url.Values{}
 	// ISBN alone is the most reliable OL query; combining title/author AND isbn often returns zero.
 	if isbn != "" {
@@ -155,7 +187,11 @@ func SearchOpenLibrary(title, author, isbn string) ([]Info, error) {
 	}
 	q.Set("limit", "10")
 	u := "https://openlibrary.org/search.json?" + q.Encode()
-	resp, err := httpClient.Get(u)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +239,7 @@ func SearchOpenLibrary(title, author, isbn string) ([]Info, error) {
 			}
 		}
 		if d.CoverID > 0 {
-			info.Cover = fetchBytes(fmt.Sprintf("https://covers.openlibrary.org/b/id/%d-L.jpg", d.CoverID))
+			info.ThumbnailURL = fmt.Sprintf("https://covers.openlibrary.org/b/id/%d-L.jpg", d.CoverID)
 		}
 		out = append(out, info)
 	}
@@ -271,6 +307,39 @@ func koboToInfo(h kobo.Result) Info {
 		ExternalURL:   h.ExternalURL,
 		ThumbnailURL:  h.ThumbnailURL,
 	}
+}
+
+// SearchDouban looks up a title/author/ISBN on Douban Book.
+func SearchDouban(ctx context.Context, title, author, isbn string) ([]Info, error) {
+	c := douban.Client{}
+	hits, err := c.Search(ctx, title, author, isbn)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Info, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, Info{
+			Title:             h.Title,
+			Subtitle:          h.Subtitle,
+			Authors:           h.Authors,
+			Publisher:         h.Publisher,
+			PublishedDate:     h.PublishedDate,
+			Description:       h.Description,
+			Language:          h.Language,
+			ISBN13:            h.ISBN13,
+			ISBN10:            h.ISBN10,
+			SeriesName:        h.SeriesName,
+			PageCount:         h.PageCount,
+			Subjects:          h.Categories,
+			Provider:          "Douban",
+			ExternalURL:       h.ExternalURL,
+			ThumbnailURL:      h.ThumbnailURL,
+			DoubanID:          h.DoubanID,
+			DoubanRating:      h.Rating,
+			DoubanReviewCount: h.ReviewCount,
+		})
+	}
+	return out, nil
 }
 
 // SearchGoodreads looks up a title/ISBN on Goodreads (unofficial public endpoints).

@@ -34,25 +34,69 @@ func (s *Server) magicFilter(r *http.Request, userID int64) string {
 	return string(m.FilterJson)
 }
 
-func (s *Server) koboStore(ctx context.Context) string {
-	store := s.Cfg.KoboStore
+func (s *Server) searchOptions(ctx context.Context) metadata.SearchOptions {
+	opts := metadata.SearchOptions{
+		KoboStore: firstNonEmpty(s.Cfg.KoboStore, metadata.DefaultKoboStore),
+	}
 	settings, err := s.loadAppSettings(ctx)
 	if err != nil {
-		return metadata.DefaultKoboStore
+		return opts
 	}
 	if mps, ok := settings["metadataProviderSettings"].(map[string]any); ok {
 		if k, ok := mps["kobo"].(map[string]any); ok {
-			if s, ok := k["store"].(string); ok && s != "" {
-				store = s
+			if st, ok := k["store"].(string); ok && st != "" {
+				opts.KoboStore = st
+			}
+		}
+		if g, ok := mps["google"].(map[string]any); ok {
+			if key, ok := g["apiKey"].(string); ok {
+				opts.GoogleAPIKey = key
+			}
+			if lang, ok := g["language"].(string); ok {
+				opts.GoogleLanguage = lang
 			}
 		}
 	}
-	if store == "" {
-		store = metadata.DefaultKoboStore
+	return opts
+}
+
+func (s *Server) enabledMetadataProviders(ctx context.Context) []string {
+	settings, err := s.loadAppSettings(ctx)
+	if err != nil {
+		return []string{"Google", "OpenLibrary"}
 	}
-	return store
+	mps, _ := settings["metadataProviderSettings"].(map[string]any)
+	if mps == nil {
+		return []string{"Google", "OpenLibrary"}
+	}
+	order := []struct {
+		key string
+		id  string
+	}{
+		{"google", "Google"},
+		{"openLibrary", "OpenLibrary"},
+		{"goodReads", "GoodReads"},
+		{"douban", "Douban"},
+		{"kobo", "Kobo"},
+	}
+	var out []string
+	for _, p := range order {
+		if cfg, ok := mps[p.key].(map[string]any); ok {
+			if en, ok := cfg["enabled"].(bool); ok && en {
+				out = append(out, p.id)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return []string{"Google", "OpenLibrary"}
+	}
+	return out
+}
+
+func (s *Server) koboStore(ctx context.Context) string {
+	return s.searchOptions(ctx).KoboStore
 }
 
 func (s *Server) searchMetadata(ctx context.Context, title, author, isbn, provider string) ([]metadata.Info, error) {
-	return metadata.SearchCtx(ctx, title, author, isbn, provider, s.koboStore(ctx))
+	return metadata.SearchWithOptions(ctx, title, author, isbn, provider, s.searchOptions(ctx))
 }

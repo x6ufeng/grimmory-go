@@ -28,12 +28,12 @@ const (
 	externalURL     = "https://www.goodreads.com/book/show/"
 	graphqlEndpoint = "https://kxbwmqov6jgg3daaamb744ycu4.appsync-api.us-east-1.amazonaws.com/graphql"
 	// Same public AppSync key the Goodreads site (and upstream Grimmory) uses.
-	apiKey           = "da2-d2fyuybwsbf3poyquvbp2mbiwu"
+	apiKey           = "da2-qadjawzt4vafhfci5we3sf65pe"
 	autocompleteURL  = "https://www.goodreads.com/book/auto_complete?format=json&q="
 	isbnURL          = "https://www.goodreads.com/book/isbn/"
 	detailFetchLimit = 3
 	cacheTTL         = 15 * time.Minute
-	userAgent        = "Mozilla/5.0 (compatible; Grimmory-Go/0.1; +https://github.com/x6ufeng/grimmory-go)"
+	userAgent        = "Mozilla/5.0 (X11; Linux x86_64; rv:154.0) Gecko/20100101 Firefox/154.0"
 )
 
 const graphqlQuery = `query getBookPageData($legacyBookId: Int!) {
@@ -96,9 +96,33 @@ var (
 
 // Client talks to Goodreads public endpoints. Tests may swap HTTP and disable cache.
 type Client struct {
-	HTTP  *http.Client
-	Now   func() time.Time
-	Cache bool
+	HTTP            *http.Client
+	Now             func() time.Time
+	Cache           bool
+	GraphQLEndpoint string
+	AutocompleteURL string
+	ISBNURL         string
+}
+
+func (c *Client) graphqlURL() string {
+	if c.GraphQLEndpoint != "" {
+		return c.GraphQLEndpoint
+	}
+	return graphqlEndpoint
+}
+
+func (c *Client) autocompleteBase() string {
+	if c.AutocompleteURL != "" {
+		return c.AutocompleteURL
+	}
+	return autocompleteURL
+}
+
+func (c *Client) isbnBase() string {
+	if c.ISBNURL != "" {
+		return c.ISBNURL
+	}
+	return isbnURL
 }
 
 func (c *Client) client() *http.Client {
@@ -199,7 +223,7 @@ func (c *Client) FetchID(ctx context.Context, id string) (*Result, error) {
 		"variables":     map[string]any{"legacyBookId": legacy},
 		"query":         graphqlQuery,
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, graphqlEndpoint, strings.NewReader(string(payload)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.graphqlURL(), strings.NewReader(string(payload)))
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +253,7 @@ func (c *Client) FetchID(ctx context.Context, id string) (*Result, error) {
 }
 
 func (c *Client) resolveISBN(ctx context.Context, isbn string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, isbnURL+isbn, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.isbnBase()+isbn, nil)
 	if err != nil {
 		return "", err
 	}
@@ -255,7 +279,7 @@ func (c *Client) resolveISBN(ctx context.Context, isbn string) (string, error) {
 }
 
 func (c *Client) autocomplete(ctx context.Context, term string) ([]string, error) {
-	u := autocompleteURL + url.QueryEscape(term)
+	u := c.autocompleteBase() + url.QueryEscape(term)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err

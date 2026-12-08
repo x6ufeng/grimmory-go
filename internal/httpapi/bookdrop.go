@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/x6ufeng/grimmory-go/internal/bookdrop"
+	"github.com/x6ufeng/grimmory-go/internal/metaapply"
 	"github.com/x6ufeng/grimmory-go/internal/model"
 	"github.com/x6ufeng/grimmory-go/internal/pathpattern"
 	"github.com/x6ufeng/grimmory-go/internal/scan"
@@ -206,6 +208,9 @@ func (s *Server) finalizeBookdrop(w http.ResponseWriter, r *http.Request) {
 		fileReq, hasReq := metaByID[id]
 		libID := body.DefaultLibraryID
 		pathID := body.DefaultPathID
+		origMD := bookdropMetadataFromAny(f.OriginalMetadata)
+		fetchedMD := bookdropMetadataFromAny(f.FetchedMetadata)
+		baseMD := metaapply.Apply(origMD, fetchedMD, metaapply.Locks{}, metaapply.Options{ReplaceMode: metaapply.ReplaceWhenProvided})
 		var md model.BookMetadata
 		if hasReq {
 			if fileReq.LibraryID != 0 {
@@ -214,12 +219,17 @@ func (s *Server) finalizeBookdrop(w http.ResponseWriter, r *http.Request) {
 			if fileReq.PathID != 0 {
 				pathID = fileReq.PathID
 			}
-			md = fileReq.Metadata
+			md = metaapply.Apply(baseMD, fileReq.Metadata, metaapply.Locks{}, metaapply.Options{ReplaceMode: metaapply.ReplaceWhenProvided})
 		} else {
-			md = bookdropMetadataFromAny(f.FetchedMetadata)
-			if md.Title == "" {
-				md = bookdropMetadataFromAny(f.OriginalMetadata)
-			}
+			md = baseMD
+		}
+		if u, ok := currentUser(r); ok && libID > 0 && !s.userCanAccessLibrary(r.Context(), u, libID) {
+			result.Failed++
+			result.TotalFiles++
+			result.Results = append(result.Results, bookdropFileResult{
+				FileName: f.FileName, Success: false, Message: "Forbidden",
+			})
+			continue
 		}
 		fr := s.finalizeOneBookdrop(r.Context(), f, libID, pathID, md)
 		result.Results = append(result.Results, fr)
@@ -278,13 +288,17 @@ func (s *Server) finalizeOneBookdrop(ctx context.Context, f *model.BookdropFile,
 		PublishedDate: pub, Language: md.Language, Publisher: md.Publisher,
 		ISBN13: md.Isbn13, ISBN10: md.Isbn10, CurrentFilename: filepath.Base(src),
 	})
-	target := filepath.Join(libRoot, filepath.FromSlash(rel))
+	target, err := pathpattern.SafeJoin(libRoot, rel)
+	if err != nil {
+		return bookdropFileResult{FileName: f.FileName, Success: false, Message: err.Error()}
+	}
 	if _, err := os.Stat(target); err == nil {
 		return bookdropFileResult{FileName: filepath.Base(target), Success: false, Message: "File already exists in the library '" + lib.Name + "'"}
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return bookdropFileResult{FileName: f.FileName, Success: false, Message: err.Error()}
 	}
+	s.suppressWatchPath(target)
 	if err := copyFileBytes(src, target); err != nil {
 		return bookdropFileResult{FileName: f.FileName, Success: false, Message: "Copy failed: " + err.Error()}
 	}
@@ -294,6 +308,13 @@ func (s *Server) finalizeOneBookdrop(ctx context.Context, f *model.BookdropFile,
 		return bookdropFileResult{FileName: f.FileName, Success: false, Message: "Import failed: " + err.Error()}
 	}
 	_ = s.Store.ReplaceMetadata(ctx, bookID, md, true)
+	if !s.Layout.HasCover(bookID) && strings.TrimSpace(md.ThumbnailURL) != "" {
+		if fetched, ferr := s.fetchSafeURL(ctx, md.ThumbnailURL, 15<<20); ferr == nil && len(fetched) > 0 {
+			if h, herr := s.Layout.SaveCover(bookID, bytes.NewReader(fetched)); herr == nil {
+				_ = s.Store.SetCoverHash(ctx, bookID, h)
+			}
+		}
+	}
 	_ = os.Remove(src)
 	_ = s.Store.DeleteBookdrop(ctx, f.ID)
 	if book, err := s.Store.GetBook(ctx, bookID, 0); err == nil && book != nil {
@@ -433,7 +454,7 @@ func (s *Server) bookdropCover(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Content-Type", http.DetectContentType(info))
 	_, _ = w.Write(info)
 }
 

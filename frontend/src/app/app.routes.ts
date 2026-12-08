@@ -7,7 +7,6 @@ import {SetupComponent} from './shared/components/setup/setup.component';
 import {SetupGuard} from './shared/components/setup/setup.guard';
 import {SetupRedirectGuard} from './shared/components/setup/setup-redirect.guard';
 import {EmptyComponent} from './shared/components/empty/empty.component';
-import {OidcCallbackComponent} from './core/security/oidc-callback/oidc-callback.component';
 import {DashboardPageComponent} from './features/dashboard/components/dashboard-page/dashboard-page.component';
 import {LoginGuard} from './shared/components/setup/login.guard';
 import {BookdropGuard} from './core/security/guards/bookdrop.guard';
@@ -43,7 +42,6 @@ export const routes: Routes = [
     component: SetupComponent,
     canActivate: [SetupGuard]
   },
-  {path: 'oauth2-callback', component: OidcCallbackComponent},
   {
     path: '',
     component: AppLayoutComponent,
@@ -89,11 +87,6 @@ export const routes: Routes = [
   {
     path: 'cbx-reader/book/:bookId',
     loadComponent: () => import('./features/readers/cbx-reader/cbx-reader.component').then(m => m.CbxReaderComponent),
-    canActivate: [AuthGuard]
-  },
-  {
-    path: 'audiobook-player/book/:bookId',
-    loadComponent: () => import('./features/readers/audiobook-player/audiobook-player.component').then(m => m.AudiobookPlayerComponent),
     canActivate: [AuthGuard]
   },
   {
